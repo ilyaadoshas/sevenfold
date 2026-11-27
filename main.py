@@ -1,131 +1,954 @@
+"""
+SEVENFOLD - The House of Sins
+A pixel-art card battle: defeat the seven sins, one boss at a time.
 
-import pygame
+Controls
+  Mouse         click cards / buttons / items
+  SPACE/ENTER   play selected cards  (also: start, continue)
+  D             discard selected cards (2 per fight)
+  1 / 2 / 3     use item slot (in the shop: buy offer)
+  R             restart after game over
+  ESC           quit
+"""
+import math
+import os
+import random
 import sys
 
-# Initialize Pygame
+import pygame
+
 pygame.init()
 
-# Window settings
+# ----------------------------------------------------------------------------
+# Window
+# ----------------------------------------------------------------------------
 WIDTH = 1100
 HEIGHT = 700
 
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("SEVENFOLD - The House of Sins")
-
 clock = pygame.time.Clock()
+canvas = pygame.Surface((WIDTH, HEIGHT))  # everything draws here (screen shake)
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def asset(*parts):
+    return os.path.join(BASE_DIR, "assets", *parts)
+
+
+# ----------------------------------------------------------------------------
 # Colors
+# ----------------------------------------------------------------------------
 BACKGROUND = (22, 20, 29)
 PANEL = (37, 33, 45)
+PANEL_LIGHT = (52, 47, 63)
 RED = (190, 55, 65)
 WHITE = (240, 235, 225)
 GRAY = (150, 145, 155)
 GOLD = (220, 175, 85)
+GREEN = (95, 190, 120)
+BLACK = (10, 8, 14)
 
-# Fonts
-title_font = pygame.font.SysFont("georgia", 48, bold=True)
-normal_font = pygame.font.SysFont("arial", 25)
-small_font = pygame.font.SysFont("arial", 18)
+# ----------------------------------------------------------------------------
+# Fonts  (uses ARCADECLASSIC.TTF if the file is valid, otherwise a fallback)
+# ----------------------------------------------------------------------------
+FONT_PATH = asset("font", "ARCADECLASSIC.TTF")
 
 
-def draw_text(text, font, color, x, y, center=False):
-    surface = font.render(text, True, color)
-    rect = surface.get_rect()
+def make_font(size):
+    try:
+        if os.path.getsize(FONT_PATH) > 0:
+            return pygame.font.Font(FONT_PATH, size)
+    except (OSError, pygame.error):
+        pass
+    return pygame.font.Font(None, int(size * 1.3))
 
+
+F_TITLE = make_font(64)
+F_BIG = make_font(40)
+F_MED = make_font(26)
+F_SMALL = make_font(18)
+
+
+def draw_text(text, font, color, x, y, center=False, right=False,
+              shadow=True, surface=None):
+    surf = surface or canvas
+    img = font.render(text, False, color)
+    rect = img.get_rect()
     if center:
         rect.center = (x, y)
+    elif right:
+        rect.topright = (x, y)
     else:
         rect.topleft = (x, y)
+    if shadow:
+        sh = font.render(text, False, BLACK)
+        surf.blit(sh, rect.move(2, 2))
+    surf.blit(img, rect)
+    return rect
 
-    screen.blit(surface, rect)
+
+def wrap(text, font, max_w):
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if font.size(trial)[0] <= max_w:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def draw_game():
-    screen.fill(BACKGROUND)
+def draw_bar(x, y, w, h, frac, color, back=(25, 22, 32)):
+    frac = max(0.0, min(1.0, frac))
+    pygame.draw.rect(canvas, back, (x, y, w, h), border_radius=4)
+    if frac > 0:
+        pygame.draw.rect(canvas, color, (x, y, int(w * frac), h), border_radius=4)
+    pygame.draw.rect(canvas, BLACK, (x, y, w, h), 2, border_radius=4)
 
-    # Game title
-    draw_text(
-        "SEVENFOLD",
-        title_font,
-        GOLD,
-        WIDTH // 2,
-        45,
-        center=True
-    )
 
-    draw_text(
-        "THE HOUSE OF SINS",
-        small_font,
-        GRAY,
-        WIDTH // 2,
-        85,
-        center=True
-    )
+# ----------------------------------------------------------------------------
+# Assets
+# ----------------------------------------------------------------------------
+CARD_SCALE = 4
+CARD_W, CARD_H = 23 * CARD_SCALE, 35 * CARD_SCALE  # 92 x 140
+
+
+def load_image(path, fallback_size=(23, 35), fallback_color=(60, 55, 70)):
+    try:
+        return pygame.image.load(path).convert_alpha()
+    except (pygame.error, FileNotFoundError):
+        surf = pygame.Surface(fallback_size, pygame.SRCALPHA)
+        surf.fill(fallback_color)
+        return surf
+
+
+def scaled(img, k):
+    return pygame.transform.scale(img, (img.get_width() * k, img.get_height() * k))
+
+
+# Card sheet: 13 columns (A,2..10,J,Q,K) x 4 rows (hearts, spades, clubs, diamonds)
+SHEET = load_image(asset("images", "cards", "ClassicCardsDark.png"), (311, 143))
+CARD_FACES = {}
+for _suit in range(4):
+    for _rank in range(1, 14):
+        _r = pygame.Rect((_rank - 1) * 24, _suit * 36, 23, 35)
+        try:
+            _img = SHEET.subsurface(_r).copy()
+        except ValueError:
+            _img = pygame.Surface((23, 35), pygame.SRCALPHA)
+            _img.fill((70, 65, 80))
+        CARD_FACES[(_suit, _rank)] = scaled(_img, CARD_SCALE)
+
+CARD_BACK = scaled(load_image(asset("images", "cards", "DarkClassic.png")), CARD_SCALE)
+CARD_BACK_ALT = scaled(load_image(asset("images", "cards", "DarkDefault.png")), CARD_SCALE)
+
+BG_TILE = 192  # 64px tiles, drawn 3x
+BACKGROUNDS = []
+for _i in range(1, 5):
+    _img = load_image(asset("images", "backgrounds", "img0%d.png" % _i), (64, 64), (40, 30, 50))
+    BACKGROUNDS.append(pygame.transform.scale(_img, (BG_TILE, BG_TILE)))
+
+DIM = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+DIM.fill((12, 8, 20, 165))
+
+
+def draw_background(index, t):
+    tile = BACKGROUNDS[index % len(BACKGROUNDS)]
+    ox = int(t * 18) % BG_TILE
+    oy = int(t * 10) % BG_TILE
+    for gx in range(-1, WIDTH // BG_TILE + 2):
+        for gy in range(-1, HEIGHT // BG_TILE + 2):
+            canvas.blit(tile, (gx * BG_TILE - ox, gy * BG_TILE - oy))
+    canvas.blit(DIM, (0, 0))
+
+
+# ----------------------------------------------------------------------------
+# Pixel-art sin symbols (drawn small, scaled up with no smoothing)
+# ----------------------------------------------------------------------------
+def _sym_chalice(s):
+    gold, dark = (220, 175, 85), (150, 110, 50)
+    pygame.draw.polygon(s, gold, [(7, 5), (25, 5), (23, 15), (18, 20), (14, 20), (9, 15)])
+    pygame.draw.rect(s, (160, 30, 50), (9, 7, 14, 4))
+    pygame.draw.rect(s, gold, (14, 20, 4, 6))
+    pygame.draw.rect(s, gold, (9, 26, 14, 3))
+    pygame.draw.line(s, dark, (8, 5), (24, 5))
+    pygame.draw.rect(s, dark, (9, 28, 14, 1))
+
+
+def _sym_lamp(s):
+    body, dark = (125, 120, 140), (80, 76, 92)
+    pygame.draw.ellipse(s, body, (6, 14, 18, 10))
+    pygame.draw.polygon(s, body, [(22, 16), (30, 11), (28, 19)])
+    pygame.draw.rect(s, body, (12, 10, 8, 5))
+    pygame.draw.rect(s, dark, (11, 24, 10, 3))
+    pygame.draw.lines(s, body, False, [(6, 17), (3, 15), (3, 11), (6, 10)], 2)
+    pygame.draw.line(s, dark, (14, 8), (18, 8), 2)
+
+
+def _sym_coins(s):
+    gold, dark = (225, 180, 80), (160, 115, 40)
+    for cx, cy in [(10, 21), (22, 21), (16, 11)]:
+        pygame.draw.circle(s, dark, (cx, cy), 8)
+        pygame.draw.circle(s, gold, (cx, cy), 7)
+        pygame.draw.circle(s, dark, (cx, cy), 3, 1)
+
+
+def _sym_rose(s):
+    pygame.draw.line(s, (60, 140, 80), (16, 17), (16, 30), 2)
+    pygame.draw.ellipse(s, (60, 140, 80), (17, 22, 8, 4))
+    pygame.draw.ellipse(s, (60, 140, 80), (7, 19, 8, 4))
+    pygame.draw.circle(s, (170, 35, 60), (16, 11), 9)
+    pygame.draw.circle(s, (215, 60, 85), (12, 10), 5)
+    pygame.draw.circle(s, (215, 60, 85), (20, 10), 5)
+    pygame.draw.circle(s, (240, 100, 120), (16, 12), 4)
+    pygame.draw.circle(s, (170, 35, 60), (16, 12), 2)
+
+
+def _sym_serpent(s):
+    green, dark = (90, 190, 110), (50, 120, 70)
+    for i in range(0, 25):
+        x = 4 + i
+        y = 17 + int(7 * math.sin(i / 3.2))
+        pygame.draw.circle(s, dark, (x, y + 1), 3)
+        pygame.draw.circle(s, green, (x, y), 3)
+    hx, hy = 29, 17 + int(7 * math.sin(24 / 3.2))
+    pygame.draw.circle(s, green, (hx - 1, hy - 1), 3)
+    pygame.draw.rect(s, (220, 50, 60), (hx, hy - 2, 2, 2))
+
+
+def _sym_dagger(s):
+    pygame.draw.polygon(s, (205, 210, 225), [(16, 1), (21, 18), (11, 18)])
+    pygame.draw.line(s, (240, 245, 255), (16, 3), (16, 17))
+    pygame.draw.rect(s, (220, 175, 85), (7, 18, 18, 3))
+    pygame.draw.rect(s, (150, 35, 45), (14, 21, 4, 7))
+    pygame.draw.circle(s, (220, 175, 85), (16, 29), 2)
+
+
+def _sym_mirror(s):
+    pygame.draw.ellipse(s, (150, 110, 50), (6, 1, 20, 25))
+    pygame.draw.ellipse(s, (220, 175, 85), (7, 2, 18, 23))
+    pygame.draw.ellipse(s, (140, 190, 225), (10, 5, 12, 17))
+    pygame.draw.line(s, WHITE, (12, 8), (15, 6), 2)
+    pygame.draw.rect(s, (220, 175, 85), (14, 25, 4, 6))
+
+
+SYMBOL_DRAW = {
+    "chalice": _sym_chalice, "lamp": _sym_lamp, "coins": _sym_coins,
+    "rose": _sym_rose, "serpent": _sym_serpent, "dagger": _sym_dagger,
+    "mirror": _sym_mirror,
+}
+_sym_cache = {}
+
+
+def symbol(name, k):
+    key = (name, k)
+    if key not in _sym_cache:
+        s = pygame.Surface((32, 32), pygame.SRCALPHA)
+        SYMBOL_DRAW[name](s)
+        _sym_cache[key] = pygame.transform.scale(s, (32 * k, 32 * k))
+    return _sym_cache[key]
+
+
+# ----------------------------------------------------------------------------
+# Game data
+# ----------------------------------------------------------------------------
+BOSSES = [
+    dict(key="gluttony", name="GLUTTONY", sym="chalice", hp=55, atk=5,
+         color=(215, 130, 60), bg=0,
+         ability="DEVOUR: EATS A CARD FROM YOUR HAND AND HEALS 3 HP"),
+    dict(key="sloth", name="SLOTH", sym="lamp", hp=80, atk=6,
+         color=(130, 150, 210), bg=2,
+         ability="STILLNESS: EVERY OTHER TURN YOU MAY ONLY PLAY 1 CARD"),
+    dict(key="greed", name="GREED", sym="coins", hp=100, atk=7,
+         color=GOLD, bg=3,
+         ability="SEIZURE: STEALS 1 COIN FROM YOU EVERY TURN"),
+    dict(key="lust", name="LUST", sym="rose", hp=105, atk=7,
+         color=(225, 75, 130), bg=1,
+         ability="CHARM: 2 CARDS IN YOUR HAND ARE HIDDEN FROM YOU"),
+    dict(key="envy", name="ENVY", sym="serpent", hp=120, atk=4,
+         color=GREEN, bg=2,
+         ability="COPY: HITS HARDER THE MORE DAMAGE YOU DEAL"),
+    dict(key="wrath", name="WRATH", sym="dagger", hp=140, atk=5,
+         color=(220, 65, 65), bg=3,
+         ability="RAGE: ATTACK GROWS BY 2 EVERY TURN"),
+    dict(key="pride", name="PRIDE", sym="mirror", hp=155, atk=8,
+         color=(190, 200, 255), bg=1,
+         ability="MIRROR: REFLECTS 20% OF YOUR DAMAGE BACK AT YOU"),
+]
+
+ITEMS = {
+    "chalice": dict(name="CHALICE", price=3, sym="chalice", desc="HEAL 15 HP"),
+    "dagger": dict(name="DAGGER", price=3, sym="dagger", desc="YOUR NEXT PLAY DEALS +12 DAMAGE"),
+    "mirror": dict(name="MIRROR", price=4, sym="mirror", desc="BLOCKS THE NEXT ATTACK AND REFLECTS IT"),
+    "rose": dict(name="ROSE", price=4, sym="rose", desc="CHARMS THE BOSS: IT SKIPS ITS NEXT ATTACK"),
+    "lamp": dict(name="LAMP", price=2, sym="lamp", desc="DISCARD YOUR HAND AND DRAW 5 NEW CARDS"),
+}
+
+HAND_SIZE = 5
+MAX_ITEMS = 3
+START_HP = 40
+START_COINS = 5
+DISCARDS_PER_FIGHT = 2
+DECK_POS = (80, 345)
+HAND_Y = 345
+HAND_CENTER_X = 470
+CARD_GAP = 14
+
+
+class Card:
+    def __init__(self, suit, rank):
+        self.suit = suit
+        self.rank = rank
+        self.value = 14 if rank == 1 else rank
+        self.x = 0.0
+        self.y = 0.0
+        self.selected = False
+        self.hidden = False
+
+    @property
+    def image(self):
+        return CARD_BACK_ALT if self.hidden else CARD_FACES[(self.suit, self.rank)]
+
+
+def combo(cards):
+    """Return (name, multiplier) for 1-3 cards."""
+    n = len(cards)
+    ranks = sorted(c.rank for c in cards)
+    suited = len({c.suit for c in cards}) == 1
+    if n == 1:
+        return "SINGLE", 1.0
+    if n == 2:
+        if ranks[0] == ranks[1]:
+            return "PAIR", 2.0
+        if suited:
+            return "SUITED", 1.5
+        return "DUO", 1.0
+    if len(set(ranks)) == 1:
+        return "THREE OF A KIND", 3.0
+    straight = (ranks[1] == ranks[0] + 1 and ranks[2] == ranks[1] + 1) or ranks == [1, 12, 13]
+    if straight and suited:
+        return "STRAIGHT FLUSH", 4.0
+    if straight:
+        return "STRAIGHT", 2.5
+    if suited:
+        return "FLUSH", 2.0
+    if len(set(ranks)) == 2:
+        return "PAIR", 2.0
+    return "SCATTER", 1.0
+
+
+def combo_damage(cards, bonus=0):
+    name, mult = combo(cards)
+    return name, mult, int(sum(c.value for c in cards) * mult) + bonus
+
+
+# ----------------------------------------------------------------------------
+# Game logic
+# ----------------------------------------------------------------------------
+class Game:
+    def __init__(self):
+        self.state = "title"
+        self.time = 0.0
+        self.reset()
+
+    # -- setup ---------------------------------------------------------------
+    def reset(self):
+        self.hp = START_HP
+        self.max_hp = START_HP
+        self.coins = START_COINS
+        self.items = []
+        self.boss_i = 0
+        self.floats = []
+        self.flying = []
+        self.shake = 0.0
+        self.offers = []
+        self.start_battle(0)
+
+    def start_battle(self, i):
+        self.boss_i = i
+        self.boss = BOSSES[i]
+        self.boss_hp = self.boss["hp"]
+        self.shown_boss_hp = float(self.boss_hp)
+        self.deck = [Card(s, r) for s in range(4) for r in range(1, 14)]
+        random.shuffle(self.deck)
+        self.discard_pile = []
+        self.hand = []
+        self.turn = 0
+        self.discards = DISCARDS_PER_FIGHT
+        self.bonus = 0
+        self.reflect = False
+        self.charm = False
+        self.max_sel = 3
+        self.msg = "A NEW SIN STIRS... PLAY YOUR CARDS"
+        self.last_play = ""
+        self.lock = 0.0
+        self.draw_up()
+        self.begin_turn()
+
+    # -- helpers -------------------------------------------------------------
+    def add_float(self, text, x, y, color=WHITE, big=False):
+        self.floats.append([text, float(x), float(y), color, 1.2, big])
+
+    def draw_up(self):
+        while len(self.hand) < HAND_SIZE:
+            if not self.deck:
+                self.deck = self.discard_pile
+                self.discard_pile = []
+                random.shuffle(self.deck)
+            if not self.deck:
+                break
+            card = self.deck.pop()
+            card.x, card.y = DECK_POS
+            card.selected = False
+            card.hidden = False
+            self.hand.append(card)
+
+    def begin_turn(self):
+        for c in self.hand:
+            c.selected = False
+            c.hidden = False
+        key = self.boss["key"]
+        self.max_sel = 1 if (key == "sloth" and self.turn % 2 == 1) else 3
+        if key == "lust":
+            for c in random.sample(self.hand, min(2, len(self.hand))):
+                c.hidden = True
+
+    def selected(self):
+        return [c for c in self.hand if c.selected]
+
+    def toggle(self, card):
+        if self.lock > 0 or self.state != "battle":
+            return
+        if card.selected:
+            card.selected = False
+        elif len(self.selected()) < self.max_sel:
+            card.selected = True
+
+    def send_flying(self, card, vx=0, vy=-260):
+        self.flying.append([card, card.x, card.y, vx, vy, 0.7])
+
+    def attack_value(self, dealt=0):
+        key = self.boss["key"]
+        atk = self.boss["atk"]
+        if key == "envy":
+            return atk + dealt // 5
+        if key == "wrath":
+            return atk + 2 * self.turn
+        return atk
+
+    def attack_text(self):
+        key = self.boss["key"]
+        if self.charm:
+            return "CHARMED - SKIPS ATTACK"
+        if key == "envy":
+            return "NEXT ATTACK: %d + 20%% OF YOUR HIT" % self.boss["atk"]
+        return "NEXT ATTACK: %d" % self.attack_value()
+
+    # -- actions -------------------------------------------------------------
+    def play(self):
+        if self.state != "battle" or self.lock > 0:
+            return
+        sel = self.selected()
+        if not sel:
+            self.msg = "SELECT 1-%d CARDS FIRST" % self.max_sel
+            return
+        name, mult, dmg = combo_damage(sel, self.bonus)
+        self.bonus = 0
+        self.last_play = name
+        for c in sel:
+            c.hidden = False
+            self.hand.remove(c)
+            self.discard_pile.append(c)
+            self.send_flying(c, vx=random.uniform(-40, 40))
+        self.boss_hp -= dmg
+        self.add_float("-%d" % dmg, 780, 118, WHITE, big=True)
+        self.msg = "%s x%g  =  %d DAMAGE" % (name, mult, dmg)
+        self.shake = max(self.shake, 0.18 + min(dmg, 80) / 400)
+        if mult >= 2:
+            self.coins += 1
+            self.add_float("+1 COIN", 245, 600, GOLD)
+
+        if self.boss_hp <= 0:
+            self.boss_hp = 0
+            self.win_battle()
+            return
+
+        if self.boss["key"] == "pride":
+            back = int(dmg * 0.20)
+            if back > 0:
+                self.hp -= back
+                self.add_float("-%d REFLECTED" % back, 200, 560, RED)
+                if self.hp <= 0:
+                    self.hp = 0
+                    self.state = "gameover"
+                    return
+
+        self.turn += 1
+        self.boss_turn(dmg)
+        if self.state == "battle":
+            self.draw_up()
+            self.begin_turn()
+        self.lock = 0.55
+
+    def boss_turn(self, dealt):
+        key = self.boss["key"]
+        if key == "gluttony" and self.hand:
+            victim = random.choice(self.hand)
+            self.hand.remove(victim)
+            self.send_flying(victim, vy=120)
+            self.boss_hp = min(self.boss["hp"], self.boss_hp + 3)
+            self.add_float("+3 DEVOURED", 770, 250, self.boss["color"])
+        if key == "greed" and self.coins > 0:
+            self.coins -= 1
+            self.add_float("-1 COIN STOLEN", 245, 600, GOLD)
+
+        atk = self.attack_value(dealt)
+        if self.charm:
+            self.charm = False
+            self.msg += "   |   THE BOSS IS CHARMED"
+            return
+        if self.reflect:
+            self.reflect = False
+            self.boss_hp -= atk
+            self.add_float("REFLECTED -%d" % atk, 740, 118, (150, 200, 235), big=True)
+            self.msg += "   |   ATTACK REFLECTED"
+            if self.boss_hp <= 0:
+                self.boss_hp = 0
+                self.win_battle()
+            return
+        self.hp -= atk
+        self.shake = max(self.shake, 0.4)
+        self.add_float("-%d HP" % atk, 200, 560, RED, big=True)
+        self.msg += "   |   %s HITS YOU FOR %d" % (self.boss["name"], atk)
+        if self.hp <= 0:
+            self.hp = 0
+            self.state = "gameover"
+
+    def discard_selected(self):
+        if self.state != "battle" or self.lock > 0:
+            return
+        sel = self.selected()
+        if not sel:
+            self.msg = "SELECT CARDS TO DISCARD"
+            return
+        if self.discards <= 0:
+            self.msg = "NO DISCARDS LEFT"
+            return
+        self.discards -= 1
+        for c in sel:
+            self.hand.remove(c)
+            self.discard_pile.append(c)
+            self.send_flying(c, vy=200)
+        self.draw_up()
+        self.begin_turn()
+        self.msg = "DISCARDED %d CARD(S)" % len(sel)
+
+    def use_item(self, slot):
+        if self.state != "battle" or self.lock > 0 or slot >= len(self.items):
+            return
+        item = self.items.pop(slot)
+        if item == "chalice":
+            healed = min(15, self.max_hp - self.hp)
+            self.hp += healed
+            self.add_float("+%d HP" % healed, 200, 560, GREEN, big=True)
+            self.msg = "THE CHALICE RESTORES YOU"
+        elif item == "dagger":
+            self.bonus += 12
+            self.msg = "DAGGER READY: NEXT PLAY +12 DAMAGE"
+        elif item == "mirror":
+            self.reflect = True
+            self.msg = "MIRROR UP: NEXT ATTACK IS REFLECTED"
+        elif item == "rose":
+            self.charm = True
+            self.msg = "THE BOSS IS CHARMED"
+        elif item == "lamp":
+            for c in self.hand:
+                self.discard_pile.append(c)
+                self.send_flying(c, vy=200)
+            self.hand = []
+            self.draw_up()
+            self.begin_turn()
+            self.msg = "THE LAMP SHINES: NEW HAND"
+
+    def win_battle(self):
+        reward = 4 + self.boss_i
+        self.coins += reward
+        for c in self.hand:
+            c.selected = False
+        if self.boss_i == len(BOSSES) - 1:
+            self.state = "victory"
+            return
+        healed = min(15, self.max_hp - self.hp)
+        self.hp += healed
+        self.shop_msg = "%s FALLS.  +%d COINS   +%d HP" % (self.boss["name"], reward, healed)
+        self.offers = [[k, False] for k in random.sample(list(ITEMS), 3)]
+        self.state = "shop"
+
+    def buy(self, idx):
+        if self.state != "shop" or idx >= len(self.offers):
+            return
+        key, sold = self.offers[idx]
+        item = ITEMS[key]
+        if sold:
+            return
+        if len(self.items) >= MAX_ITEMS:
+            self.shop_msg = "YOUR ITEM SLOTS ARE FULL"
+        elif self.coins < item["price"]:
+            self.shop_msg = "NOT ENOUGH COINS"
+        else:
+            self.coins -= item["price"]
+            self.items.append(key)
+            self.offers[idx][1] = True
+            self.shop_msg = "BOUGHT %s" % item["name"]
+
+    def next_boss(self):
+        self.state = "battle"
+        self.start_battle(self.boss_i + 1)
+
+    # -- per-frame update ------------------------------------------------------
+    def update(self, dt, mouse):
+        self.time += dt
+        self.lock = max(0.0, self.lock - dt)
+        self.shake = max(0.0, self.shake - dt)
+        self.shown_boss_hp += (self.boss_hp - self.shown_boss_hp) * min(1.0, dt * 8)
+
+        n = len(self.hand)
+        total = n * CARD_W + max(0, n - 1) * CARD_GAP
+        x0 = HAND_CENTER_X - total / 2
+        for i, c in enumerate(self.hand):
+            tx = x0 + i * (CARD_W + CARD_GAP)
+            ty = HAND_Y
+            if c.selected:
+                ty -= 26
+            elif self.state == "battle" and pygame.Rect(c.x, c.y, CARD_W, CARD_H).collidepoint(mouse):
+                ty -= 10
+            c.x += (tx - c.x) * min(1.0, dt * 14)
+            c.y += (ty - c.y) * min(1.0, dt * 14)
+
+        for f in self.flying[:]:
+            f[1] += f[3] * dt
+            f[2] += f[4] * dt
+            f[5] -= dt
+            if f[5] <= 0:
+                self.flying.remove(f)
+        for f in self.floats[:]:
+            f[2] -= 38 * dt
+            f[4] -= dt
+            if f[4] <= 0:
+                self.floats.remove(f)
+
+
+# ----------------------------------------------------------------------------
+# Drawing
+# ----------------------------------------------------------------------------
+PLAY_BTN = pygame.Rect(790, 345, 230, 56)
+DISCARD_BTN = pygame.Rect(790, 415, 230, 46)
+CONTINUE_BTN = pygame.Rect(450, 560, 200, 56)
+
+
+def draw_button(rect, label, enabled, mouse, color=RED):
+    hot = enabled and rect.collidepoint(mouse)
+    fill = PANEL_LIGHT if hot else PANEL
+    border = color if enabled else (70, 65, 78)
+    pygame.draw.rect(canvas, fill, rect, border_radius=10)
+    pygame.draw.rect(canvas, border, rect, 3, border_radius=10)
+    draw_text(label, F_MED, WHITE if enabled else (95, 90, 105),
+              rect.centerx, rect.centery, center=True)
+
+
+def draw_card(card, x=None, y=None, alpha=255):
+    img = card.image
+    cx = card.x if x is None else x
+    cy = card.y if y is None else y
+    if alpha < 255:
+        img = img.copy()
+        img.set_alpha(alpha)
+    shade = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
+    pygame.draw.rect(shade, (0, 0, 0, 90), shade.get_rect(), border_radius=8)
+    canvas.blit(shade, (int(cx) + 4, int(cy) + 6))
+    canvas.blit(img, (int(cx), int(cy)))
+    if card.selected:
+        pygame.draw.rect(canvas, GOLD, (int(cx) - 3, int(cy) - 3, CARD_W + 6, CARD_H + 6),
+                         3, border_radius=8)
+
+
+def draw_battle(g, mouse):
+    boss = g.boss
+    draw_background(boss["bg"], g.time)
+
+    # Title
+    draw_text("SEVENFOLD", F_BIG, GOLD, WIDTH // 2, 28, center=True)
+    draw_text("THE HOUSE OF SINS  -  SIN %d OF 7" % (g.boss_i + 1), F_SMALL, GRAY,
+              WIDTH // 2, 60, center=True)
 
     # Boss panel
-    boss_panel = pygame.Rect(250, 125, 600, 150)
-    pygame.draw.rect(screen, PANEL, boss_panel, border_radius=15)
+    panel = pygame.Rect(250, 85, 600, 200)
+    pygame.draw.rect(canvas, PANEL, panel, border_radius=15)
+    pygame.draw.rect(canvas, boss["color"], panel, 3, border_radius=15)
+    bob = int(math.sin(g.time * 2.2) * 5)
+    glow = pygame.Surface((150, 150), pygame.SRCALPHA)
+    pygame.draw.circle(glow, boss["color"] + (45,), (75, 75), 72)
+    canvas.blit(glow, (260, 110))
+    canvas.blit(symbol(boss["sym"], 4), (272, 121 + bob))
 
-    draw_text(
-        "GLUTTONY",
-        title_font,
-        RED,
-        WIDTH // 2,
-        165,
-        center=True
-    )
+    draw_text(boss["name"], F_BIG, boss["color"], 625, 118, center=True)
+    draw_bar(420, 148, 410, 18, g.shown_boss_hp / boss["hp"], boss["color"])
+    draw_text("BOSS HP: %d / %d" % (g.boss_hp, boss["hp"]), F_SMALL, WHITE, 625, 177, center=True)
+    for i, line in enumerate(wrap(boss["ability"], F_SMALL, 420)):
+        draw_text(line, F_SMALL, GRAY, 420, 198 + i * 20)
+    draw_text(g.attack_text(), F_SMALL, RED, 420, 250)
 
-    draw_text(
-        "BOSS HP: 55 / 55",
-        normal_font,
-        WHITE,
-        WIDTH // 2,
-        230,
-        center=True
-    )
+    # Deck pile
+    for k in range(3):
+        canvas.blit(CARD_BACK, (DECK_POS[0] + k * 2, DECK_POS[1] - k * 2))
+    draw_text("DECK %d" % len(g.deck), F_SMALL, GRAY, DECK_POS[0] + 46, 495, center=True)
+
+    # Combo preview
+    sel = g.selected()
+    if sel:
+        name, mult, dmg = combo_damage(sel, g.bonus)
+        preview = "%s  X%g  =  %d DAMAGE" % (name, mult, dmg)
+        col = GOLD if mult >= 2 else WHITE
+    else:
+        preview = "SELECT UP TO %d CARD%s" % (g.max_sel, "" if g.max_sel == 1 else "S")
+        col = GRAY
+    draw_text(preview, F_SMALL, col, HAND_CENTER_X, 298, center=True)
+    if boss["key"] == "sloth" and g.max_sel == 1:
+        draw_text("STILLNESS: ONLY 1 CARD THIS TURN", F_SMALL, boss["color"],
+                  HAND_CENTER_X, 316, center=True)
+
+    # Hand
+    for c in g.hand:
+        draw_card(c)
+    for card, x, y, vx, vy, life in g.flying:
+        draw_card(card, x, y, alpha=int(255 * max(0.0, life / 0.7)))
+
+    draw_text("YOUR HAND: %d" % len(g.hand), F_MED, WHITE, HAND_CENTER_X, 505, center=True)
+    draw_text(g.msg, F_SMALL, GRAY, WIDTH // 2, 536, center=True)
+
+    # Buttons
+    can_play = bool(sel) and g.lock <= 0
+    draw_button(PLAY_BTN, "PLAY", can_play, mouse)
+    can_disc = bool(sel) and g.discards > 0 and g.lock <= 0
+    draw_button(DISCARD_BTN, "DISCARD  %d" % g.discards, can_disc, mouse, GRAY)
+    draw_text("SPACE PLAY   D DISCARD", F_SMALL, GRAY, 790, 475)
 
     # Player panel
-    player_panel = pygame.Rect(50, 560, 1000, 100)
-    pygame.draw.rect(screen, PANEL, player_panel, border_radius=15)
+    pp = pygame.Rect(50, 560, 1000, 100)
+    pygame.draw.rect(canvas, PANEL, pp, border_radius=15)
+    pygame.draw.rect(canvas, PANEL_LIGHT, pp, 2, border_radius=15)
+    draw_text("PLAYER HP: %d / %d" % (g.hp, g.max_hp), F_MED, WHITE, 80, 578)
+    draw_bar(80, 620, 300, 18, g.hp / g.max_hp, RED if g.hp > 12 else (255, 90, 90))
+    draw_text("COINS: %d" % g.coins, F_MED, GOLD, 420, 578)
+    draw_text("ITEMS: %d / %d" % (len(g.items), MAX_ITEMS), F_MED, WHITE, 560, 578)
+    for i in range(MAX_ITEMS):
+        r = pygame.Rect(560 + i * 160, 612, 148, 36)
+        has = i < len(g.items)
+        hot = has and r.collidepoint(mouse)
+        pygame.draw.rect(canvas, PANEL_LIGHT if hot else BACKGROUND, r, border_radius=8)
+        pygame.draw.rect(canvas, GOLD if has else (60, 55, 70), r, 2, border_radius=8)
+        if has:
+            it = ITEMS[g.items[i]]
+            canvas.blit(symbol(it["sym"], 1), (r.x + 4, r.y + 2))
+            draw_text("%d %s" % (i + 1, it["name"]), F_SMALL, WHITE, r.x + 40, r.y + 9)
+        else:
+            draw_text("EMPTY", F_SMALL, (80, 75, 90), r.centerx, r.centery, center=True)
 
-    draw_text("PLAYER HP: 40", normal_font, WHITE, 80, 590)
-    draw_text("COINS: 5", normal_font, GOLD, 420, 590)
-    draw_text("ITEMS: 0 / 3", normal_font, WHITE, 750, 590)
+    # Floating texts
+    for text, x, y, color, life, big in g.floats:
+        font = F_BIG if big else F_SMALL
+        img = font.render(text, False, color)
+        img.set_alpha(int(255 * min(1.0, life * 2)))
+        canvas.blit(img, img.get_rect(center=(int(x), int(y))))
 
-    # Cards
-    card_positions = [440, 550]
-
-    for x in card_positions:
-        card = pygame.Rect(x, 340, 90, 130)
-        pygame.draw.rect(screen, WHITE, card, border_radius=10)
-        pygame.draw.rect(screen, RED, card, 3, border_radius=10)
-
-    draw_text("?", title_font, RED, 485, 405, center=True)
-    draw_text("?", title_font, RED, 595, 405, center=True)
-
-    draw_text(
-        "YOUR HAND: 0",
-        normal_font,
-        WHITE,
-        WIDTH // 2,
-        505,
-        center=True
-    )
+    # Item tooltip
+    for i in range(len(g.items)):
+        r = pygame.Rect(560 + i * 160, 612, 148, 36)
+        if r.collidepoint(mouse):
+            desc = ITEMS[g.items[i]]["desc"]
+            tip = F_SMALL.render(desc, False, WHITE)
+            box = tip.get_rect(midbottom=(r.centerx, r.y - 6)).inflate(16, 10)
+            box.clamp_ip(canvas.get_rect())
+            pygame.draw.rect(canvas, BLACK, box, border_radius=6)
+            pygame.draw.rect(canvas, GOLD, box, 2, border_radius=6)
+            canvas.blit(tip, tip.get_rect(center=box.center))
 
 
-# Main game loop
-running = True
+def draw_title(g, mouse):
+    draw_background(0, g.time)
+    draw_text("SEVENFOLD", F_TITLE, GOLD, WIDTH // 2, 120, center=True)
+    draw_text("THE HOUSE OF SINS", F_MED, GRAY, WIDTH // 2, 178, center=True)
 
-while running:
-    for event in pygame.event.get():
+    lines = [
+        "SEVEN SINS GUARD THE HOUSE. EACH HOLDS A POWER.",
+        "PLAY 1-3 CARDS PER TURN. PAIRS, FLUSHES AND STRAIGHTS HIT HARDER.",
+        "WIN COINS, BUY RELICS, AND BRING EACH SIN DOWN.",
+    ]
+    for i, line in enumerate(lines):
+        draw_text(line, F_SMALL, WHITE, WIDTH // 2, 250 + i * 28, center=True)
 
-        if event.type == pygame.QUIT:
-            running = False
+    names = ["chalice", "lamp", "coins", "rose", "serpent", "dagger", "mirror"]
+    for i, n in enumerate(names):
+        bob = int(math.sin(g.time * 2 + i) * 6)
+        canvas.blit(symbol(n, 3), (WIDTH // 2 - 7 * 55 + i * 110 + 7, 340 + bob))
 
-    draw_game()
+    blink = int(g.time * 2) % 2 == 0
+    if blink:
+        draw_text("PRESS ENTER TO BEGIN", F_MED, WHITE, WIDTH // 2, 560, center=True)
+    draw_text("CLICK  /  SPACE  /  ENTER", F_SMALL, GRAY, WIDTH // 2, 600, center=True)
 
-    pygame.display.flip()
-    clock.tick(60)
 
-pygame.quit()
-sys.exit()
+def shop_rects():
+    return [pygame.Rect(120 + i * 300, 200, 260, 270) for i in range(3)]
+
+
+def draw_shop(g, mouse):
+    draw_background(g.boss["bg"], g.time)
+    draw_text("THE CONFESSIONAL", F_BIG, GOLD, WIDTH // 2, 60, center=True)
+    draw_text(g.shop_msg, F_SMALL, WHITE, WIDTH // 2, 110, center=True)
+    draw_text("COINS: %d" % g.coins, F_MED, GOLD, WIDTH // 2, 150, center=True)
+
+    for i, (r, (key, sold)) in enumerate(zip(shop_rects(), g.offers)):
+        it = ITEMS[key]
+        hot = r.collidepoint(mouse) and not sold
+        pygame.draw.rect(canvas, PANEL_LIGHT if hot else PANEL, r, border_radius=15)
+        pygame.draw.rect(canvas, (70, 65, 78) if sold else GOLD, r, 3, border_radius=15)
+        icon = symbol(it["sym"], 3)
+        if sold:
+            icon = icon.copy()
+            icon.set_alpha(70)
+        canvas.blit(icon, icon.get_rect(center=(r.centerx, r.y + 70)))
+        draw_text("%d  %s" % (i + 1, it["name"]), F_MED, WHITE, r.centerx, r.y + 140, center=True)
+        for j, line in enumerate(wrap(it["desc"], F_SMALL, 230)):
+            draw_text(line, F_SMALL, GRAY, r.centerx, r.y + 175 + j * 20, center=True)
+        label = "SOLD" if sold else "%d COINS" % it["price"]
+        draw_text(label, F_MED, GRAY if sold else GOLD, r.centerx, r.y + 240, center=True)
+
+    draw_text("ITEMS: %d / %d   HP: %d / %d" % (len(g.items), MAX_ITEMS, g.hp, g.max_hp),
+              F_SMALL, GRAY, WIDTH // 2, 500, center=True)
+    nxt = BOSSES[g.boss_i + 1]
+    draw_text("NEXT: %s" % nxt["name"], F_MED, nxt["color"], WIDTH // 2, 532, center=True)
+    draw_button(CONTINUE_BTN, "CONTINUE", True, mouse)
+
+
+def draw_end(g, mouse, won):
+    draw_background(g.boss["bg"], g.time)
+    if won:
+        draw_text("THE HOUSE FALLS", F_TITLE, GOLD, WIDTH // 2, 220, center=True)
+        draw_text("ALL SEVEN SINS ARE BROKEN", F_MED, WHITE, WIDTH // 2, 290, center=True)
+        draw_text("COINS LEFT: %d   HP LEFT: %d" % (g.coins, g.hp), F_SMALL, GRAY,
+                  WIDTH // 2, 340, center=True)
+    else:
+        draw_text("YOU FELL", F_TITLE, RED, WIDTH // 2, 220, center=True)
+        draw_text("TO %s  (SIN %d OF 7)" % (g.boss["name"], g.boss_i + 1), F_MED, WHITE,
+                  WIDTH // 2, 290, center=True)
+    canvas.blit(symbol(g.boss["sym"], 4), (WIDTH // 2 - 64, 370))
+    draw_text("PRESS R TO PLAY AGAIN", F_MED, WHITE, WIDTH // 2, 590, center=True)
+
+
+# ----------------------------------------------------------------------------
+# Main loop
+# ----------------------------------------------------------------------------
+def handle_click(g, pos):
+    if g.state == "title":
+        g.state = "battle"
+    elif g.state == "battle":
+        if PLAY_BTN.collidepoint(pos):
+            g.play()
+            return
+        if DISCARD_BTN.collidepoint(pos):
+            g.discard_selected()
+            return
+        for i in range(len(g.items)):
+            if pygame.Rect(560 + i * 160, 612, 148, 36).collidepoint(pos):
+                g.use_item(i)
+                return
+        for c in reversed(g.hand):
+            if pygame.Rect(c.x, c.y, CARD_W, CARD_H).collidepoint(pos):
+                g.toggle(c)
+                return
+    elif g.state == "shop":
+        for i, r in enumerate(shop_rects()):
+            if r.collidepoint(pos):
+                g.buy(i)
+                return
+        if CONTINUE_BTN.collidepoint(pos):
+            g.next_boss()
+    elif g.state in ("gameover", "victory"):
+        pass
+
+
+def handle_key(g, key):
+    if key == pygame.K_ESCAPE:
+        pygame.quit()
+        sys.exit()
+    if g.state == "title":
+        if key in (pygame.K_RETURN, pygame.K_SPACE):
+            g.state = "battle"
+    elif g.state == "battle":
+        if key in (pygame.K_RETURN, pygame.K_SPACE):
+            g.play()
+        elif key == pygame.K_d:
+            g.discard_selected()
+        elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            g.use_item(key - pygame.K_1)
+    elif g.state == "shop":
+        if key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            g.buy(key - pygame.K_1)
+        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+            g.next_boss()
+    elif g.state in ("gameover", "victory"):
+        if key == pygame.K_r:
+            g.reset()
+            g.state = "battle"
+
+
+def render(g, mouse):
+    if g.state == "title":
+        draw_title(g, mouse)
+    elif g.state == "battle":
+        draw_battle(g, mouse)
+    elif g.state == "shop":
+        draw_shop(g, mouse)
+    elif g.state == "gameover":
+        draw_end(g, mouse, False)
+    elif g.state == "victory":
+        draw_end(g, mouse, True)
+
+    ox = oy = 0
+    if g.shake > 0:
+        amp = min(10, g.shake * 24)
+        ox = random.randint(-int(amp), int(amp))
+        oy = random.randint(-int(amp), int(amp))
+    screen.fill(BLACK)
+    screen.blit(canvas, (ox, oy))
+
+
+def main():
+    g = Game()
+    running = True
+    while running:
+        dt = clock.tick(60) / 1000.0
+        mouse = pygame.mouse.get_pos()
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                handle_key(g, event.key)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                handle_click(g, event.pos)
+        g.update(dt, mouse)
+        render(g, mouse)
+        pygame.display.flip()
+
+    pygame.quit()
+    sys.exit()
+
+
+if __name__ == "__main__":
+    main()
