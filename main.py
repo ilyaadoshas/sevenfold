@@ -56,10 +56,84 @@ BLACK = (10, 8, 14)
 FONT_PATH = asset("font", "ARCADECLASSIC.TTF")
 
 
+_GLYPHS = {
+    ":": ["...", ".#.", "...", "...", "...", ".#.", "..."],
+    ".": [".", ".", ".", ".", ".", ".", "#"],
+    ",": [".", ".", ".", ".", ".", "#", "#"],
+    "-": ["....", "....", "....", "####", "....", "....", "...."],
+    "=": ["....", "....", "####", "....", "####", "....", "...."],
+    "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
+    "/": ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
+    "%": ["##..#", "##.#.", "...#.", "..#..", ".#...", ".#.##", "#..##"],
+    "(": ["..#", ".#.", "#..", "#..", "#..", ".#.", "..#"],
+    ")": ["#..", ".#.", "..#", "..#", "..#", ".#.", "#.."],
+    "'": ["#", "#", ".", ".", ".", ".", "."],
+    "?": [".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."],
+    "|": ["#", "#", "#", "#", "#", "#", "#"],
+}
+_ASCII_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!")
+
+
+class PixelFont:
+    """ARCADECLASSIC only has letters, digits and '!'. This wrapper adds wider
+    spaces and pixel-art punctuation so every message can be shown."""
+
+    def __init__(self, path, size):
+        self.f = pygame.font.Font(path, size)
+        r = self.f.render("A", False, (255, 255, 255)).get_bounding_rect()
+        self.cap_h = max(7, r.height)
+        self.base = r.bottom
+        self.height = self.f.get_height()
+        self.u = max(1, int(round(self.cap_h / 7.0)))
+        self.space_w = max(4, int(self.cap_h * 0.8))
+        self._cache = {}
+
+    def _items(self, text):
+        out = []
+        for ch in text:
+            if ch == " ":
+                out.append((" ", None, self.space_w))
+            elif ch in _ASCII_OK:
+                out.append(("g", ch, self.f.size(ch)[0]))
+            else:
+                bm = _GLYPHS.get(ch, _GLYPHS["?"])
+                out.append(("b", bm, (len(bm[0]) + 1) * self.u))
+        return out
+
+    def size(self, text):
+        return (sum(w for _, _, w in self._items(text)), self.height)
+
+    def get_height(self):
+        return self.height
+
+    def render(self, text, antialias, color):
+        key = (text, tuple(color))
+        if key in self._cache:
+            return self._cache[key]
+        items = self._items(text)
+        surf = pygame.Surface((max(1, sum(w for _, _, w in items)), self.height), pygame.SRCALPHA)
+        x = 0
+        for kind, payload, w in items:
+            if kind == "g":
+                surf.blit(self.f.render(payload, False, color), (x, 0))
+            elif kind == "b":
+                top = self.base - 7 * self.u
+                for ry, row in enumerate(payload):
+                    for rx, c in enumerate(row):
+                        if c == "#":
+                            pygame.draw.rect(surf, color, (x + rx * self.u, top + ry * self.u,
+                                                           self.u, self.u))
+            x += w
+        if len(self._cache) > 800:
+            self._cache.clear()
+        self._cache[key] = surf
+        return surf
+
+
 def make_font(size):
     try:
         if os.path.getsize(FONT_PATH) > 0:
-            return pygame.font.Font(FONT_PATH, size)
+            return PixelFont(FONT_PATH, size)
     except (OSError, pygame.error):
         pass
     return pygame.font.Font(None, int(size * 1.3))
@@ -168,120 +242,14 @@ def draw_background(index, t):
 
 
 # ----------------------------------------------------------------------------
-# Pixel-art sin symbols (drawn small, scaled up with no smoothing)
+# Built-in pixel-art fallbacks (see sprites.py). Real PNGs override these.
 # ----------------------------------------------------------------------------
-def _sym_chalice(s):
-    gold, dark = (220, 175, 85), (150, 110, 50)
-    pygame.draw.polygon(s, gold, [(7, 5), (25, 5), (23, 15), (18, 20), (14, 20), (9, 15)])
-    pygame.draw.rect(s, (160, 30, 50), (9, 7, 14, 4))
-    pygame.draw.rect(s, gold, (14, 20, 4, 6))
-    pygame.draw.rect(s, gold, (9, 26, 14, 3))
-    pygame.draw.line(s, dark, (8, 5), (24, 5))
-    pygame.draw.rect(s, dark, (9, 28, 14, 1))
+import sprites
 
 
-def _sym_lamp(s):
-    body, dark = (125, 120, 140), (80, 76, 92)
-    pygame.draw.ellipse(s, body, (6, 14, 18, 10))
-    pygame.draw.polygon(s, body, [(22, 16), (30, 11), (28, 19)])
-    pygame.draw.rect(s, body, (12, 10, 8, 5))
-    pygame.draw.rect(s, dark, (11, 24, 10, 3))
-    pygame.draw.lines(s, body, False, [(6, 17), (3, 15), (3, 11), (6, 10)], 2)
-    pygame.draw.line(s, dark, (14, 8), (18, 8), 2)
-
-
-def _sym_coins(s):
-    gold, dark = (225, 180, 80), (160, 115, 40)
-    for cx, cy in [(10, 21), (22, 21), (16, 11)]:
-        pygame.draw.circle(s, dark, (cx, cy), 8)
-        pygame.draw.circle(s, gold, (cx, cy), 7)
-        pygame.draw.circle(s, dark, (cx, cy), 3, 1)
-
-
-def _sym_rose(s):
-    pygame.draw.line(s, (60, 140, 80), (16, 17), (16, 30), 2)
-    pygame.draw.ellipse(s, (60, 140, 80), (17, 22, 8, 4))
-    pygame.draw.ellipse(s, (60, 140, 80), (7, 19, 8, 4))
-    pygame.draw.circle(s, (170, 35, 60), (16, 11), 9)
-    pygame.draw.circle(s, (215, 60, 85), (12, 10), 5)
-    pygame.draw.circle(s, (215, 60, 85), (20, 10), 5)
-    pygame.draw.circle(s, (240, 100, 120), (16, 12), 4)
-    pygame.draw.circle(s, (170, 35, 60), (16, 12), 2)
-
-
-def _sym_serpent(s):
-    green, dark = (90, 190, 110), (50, 120, 70)
-    for i in range(0, 25):
-        x = 4 + i
-        y = 17 + int(7 * math.sin(i / 3.2))
-        pygame.draw.circle(s, dark, (x, y + 1), 3)
-        pygame.draw.circle(s, green, (x, y), 3)
-    hx, hy = 29, 17 + int(7 * math.sin(24 / 3.2))
-    pygame.draw.circle(s, green, (hx - 1, hy - 1), 3)
-    pygame.draw.rect(s, (220, 50, 60), (hx, hy - 2, 2, 2))
-
-
-def _sym_dagger(s):
-    pygame.draw.polygon(s, (205, 210, 225), [(16, 1), (21, 18), (11, 18)])
-    pygame.draw.line(s, (240, 245, 255), (16, 3), (16, 17))
-    pygame.draw.rect(s, (220, 175, 85), (7, 18, 18, 3))
-    pygame.draw.rect(s, (150, 35, 45), (14, 21, 4, 7))
-    pygame.draw.circle(s, (220, 175, 85), (16, 29), 2)
-
-
-def _sym_mirror(s):
-    pygame.draw.ellipse(s, (150, 110, 50), (6, 1, 20, 25))
-    pygame.draw.ellipse(s, (220, 175, 85), (7, 2, 18, 23))
-    pygame.draw.ellipse(s, (140, 190, 225), (10, 5, 12, 17))
-    pygame.draw.line(s, WHITE, (12, 8), (15, 6), 2)
-    pygame.draw.rect(s, (220, 175, 85), (14, 25, 4, 6))
-
-
-def _sym_lantern(s):
-    iron, glow = (95, 90, 105), (235, 195, 95)
-    pygame.draw.lines(s, iron, False, [(11, 7), (11, 3), (21, 3), (21, 7)], 2)
-    pygame.draw.rect(s, iron, (9, 6, 14, 3))
-    pygame.draw.rect(s, (60, 56, 72), (10, 9, 12, 15))
-    pygame.draw.rect(s, glow, (12, 11, 8, 11))
-    pygame.draw.rect(s, (255, 235, 170), (14, 13, 4, 6))
-    pygame.draw.rect(s, iron, (8, 24, 16, 4))
-
-
-def _sym_bag(s):
-    pygame.draw.ellipse(s, (150, 110, 55), (5, 10, 22, 20))
-    pygame.draw.ellipse(s, (190, 145, 75), (7, 11, 18, 17))
-    pygame.draw.polygon(s, (190, 145, 75), [(11, 11), (21, 11), (23, 5), (9, 5)])
-    pygame.draw.rect(s, (150, 35, 45), (10, 9, 12, 3))
-    pygame.draw.circle(s, GOLD, (16, 20), 5)
-    pygame.draw.circle(s, (160, 115, 40), (16, 20), 5, 1)
-
-
-def _sym_heart(s):
-    c, d = (205, 55, 70), (120, 25, 40)
-    pygame.draw.circle(s, c, (10, 11), 7)
-    pygame.draw.circle(s, c, (22, 11), 7)
-    pygame.draw.polygon(s, c, [(3, 14), (29, 14), (16, 29)])
-    pygame.draw.circle(s, (240, 120, 130), (8, 9), 2)
-    pygame.draw.polygon(s, d, [(16, 29), (24, 20), (28, 15), (16, 29)])
-
-
-SYMBOL_DRAW = {
-    "lantern": _sym_lantern, "bag": _sym_bag, "heart": _sym_heart,
-    "chalice": _sym_chalice, "lamp": _sym_lamp, "coins": _sym_coins,
-    "rose": _sym_rose, "serpent": _sym_serpent, "dagger": _sym_dagger,
-    "mirror": _sym_mirror,
-}
-_sym_cache = {}
-
-
-def symbol(name, k):
-    key = (name, k)
-    if key not in _sym_cache:
-        s = pygame.Surface((32, 32), pygame.SRCALPHA)
-        SYMBOL_DRAW[name](s)
-        _sym_cache[key] = pygame.transform.scale(s, (32 * k, 32 * k))
-    return _sym_cache[key]
-
+def symbol(name, k=1):
+    img = sprites.make_sprite(name)
+    return img if k == 1 else pygame.transform.scale(img, (img.get_width() * k, img.get_height() * k))
 
 
 # Optional PNG icons (transparent background), looked up by name:
@@ -303,10 +271,8 @@ def load_icon(folder, name, fallback_sym, box):
         except (OSError, pygame.error):
             img = None
         if img is None:
-            img = symbol(fallback_sym, max(1, box // 32))
-            if box % 32:
-                w = int(32 * box / 32)
-                img = pygame.transform.scale(symbol(fallback_sym, 1), (w, w))
+            native = symbol(fallback_sym)
+            img = pygame.transform.scale(native, (box, box))
         else:
             w, h = img.get_size()
             k = box / max(w, h)
@@ -327,33 +293,92 @@ def item_icon(key, box=32):
     return load_icon("items", key, ITEMS[key]["sym"], box)
 
 
-def health_icon(box=28):
-    return load_icon("ui", "health", "heart", box)
+# ----------------------------------------------------------------------------
+# UI sprites: health bar (4 states) and buttons, from assets/images/ui/
+# ----------------------------------------------------------------------------
+def _load_optional(path):
+    try:
+        if os.path.getsize(path) > 0:
+            return pygame.image.load(path).convert_alpha()
+    except (OSError, pygame.error):
+        pass
+    return None
+
+
+BAR_SHEET = _load_optional(asset("images", "ui", "bars", "Changing Healthbar Full Heart Set.png"))
+BTN_SHEET = _load_optional(asset("images", "ui", "buttons", "buttons.png"))
+BAR_SCALE = 4
+BAR_BLOCK_X, BAR_BLOCK_W, BAR_BLOCK_H = 3, 58, 11
+BAR_ROWS = (3, 19, 35, 51)       # green, tan, red, empty(gray)
+BAR_FIRST_COL, BAR_COLS = 17, 44  # the bar itself, right of the heart
+_bar_cache = {}
+
+
+def health_bar(frac):
+    """Pixel-art heart bar. Colour changes as HP drops; fill is exact."""
+    if BAR_SHEET is None:
+        return None
+    frac = max(0.0, min(1.0, frac))
+    state = 0 if frac > 0.5 else (1 if frac > 0.25 else 2)
+    fill = int(round(frac * BAR_COLS))
+    if frac > 0 and fill == 0:
+        fill = 1
+    key = (state, fill)
+    if key not in _bar_cache:
+        def block(y0):
+            return BAR_SHEET.subsurface((BAR_BLOCK_X, y0, BAR_BLOCK_W, BAR_BLOCK_H)).copy()
+        if fill >= BAR_COLS:
+            surf = block(BAR_ROWS[0])
+        else:
+            surf = block(BAR_ROWS[3])
+            colors = [BAR_SHEET.get_at((20, BAR_ROWS[state] + r)) for r in range(BAR_BLOCK_H)]
+            for i in range(fill):
+                x = BAR_FIRST_COL - BAR_BLOCK_X + i
+                for r in range(1, 9):
+                    if surf.get_at((x, r)).a > 0:
+                        surf.set_at((x, r), colors[r])
+        _bar_cache[key] = pygame.transform.scale(
+            surf, (BAR_BLOCK_W * BAR_SCALE, BAR_BLOCK_H * BAR_SCALE))
+    return _bar_cache[key]
+
+
+_btn_cache = {}
+
+
+def button_sprite(kind, size):
+    if BTN_SHEET is None:
+        return None
+    key = (kind, size)
+    if key not in _btn_cache:
+        x0 = 6 if kind == "red" else 70
+        part = BTN_SHEET.subsurface((x0, 16, 52, 15)).copy()
+        _btn_cache[key] = pygame.transform.scale(part, size)
+    return _btn_cache[key]
 
 
 # ----------------------------------------------------------------------------
 # Game data
 # ----------------------------------------------------------------------------
 BOSSES = [
-    dict(key="gluttony", name="GLUTTONY", sym="chalice", hp=60, atk=4,
+    dict(key="gluttony", name="GLUTTONY", sym="pig", hp=60, atk=4,
          color=(215, 130, 60), bg=0,
          ability="FEAST: EVERY ATTACK ALSO DRAINS 10 EXTRA HP"),
-    dict(key="sloth", name="SLOTH", sym="lamp", hp=90, atk=5,
+    dict(key="sloth", name="SLOTH", sym="snail", hp=90, atk=5,
          color=(130, 150, 210), bg=2,
          ability="SLUMBER: 30% CHANCE TO SKIP YOUR TURN AND HIT YOU"),
-    dict(key="greed", name="GREED", sym="coins", hp=115, atk=6,
+    dict(key="greed", name="GREED", sym="frog", hp=115, atk=6,
          color=GOLD, bg=3,
          ability="HOARD: YOUR COINS DROP TO ZERO EVERY TURN"),
-    dict(key="lust", name="LUST", sym="rose", hp=130, atk=7,
+    dict(key="lust", name="LUST", sym="goat", hp=130, atk=7,
          color=(225, 75, 130), bg=1,
          ability="OBSESSION: PLAY THE MARKED CARD WITH 1-2 OTHERS"),
-    dict(key="envy", name="ENVY", sym="serpent", hp=150, atk=8,
+    dict(key="envy", name="ENVY", sym="snake", hp=150, atk=8,
          color=GREEN, bg=2,
          ability="COVET: YOU CAN HOLD ONLY 3 CARDS"),
-    dict(key="wrath", name="WRATH", sym="dagger", hp=175, atk=9,
+    dict(key="wrath", name="WRATH", sym="wolf", hp=175, atk=9,
          color=(220, 65, 65), bg=3,
          ability="RAGE: ATTACK GROWS BY 2 EVERY TURN"),
-    dict(key="pride", name="PRIDE", sym="mirror", hp=200, atk=10,
+    dict(key="pride", name="PRIDE", sym="lion", hp=200, atk=10,
          color=(190, 200, 255), bg=1,
          ability="HUBRIS: YOU CANNOT DISCARD CARDS"),
 ]
@@ -735,18 +760,27 @@ class Game:
 # ----------------------------------------------------------------------------
 # Drawing
 # ----------------------------------------------------------------------------
-PLAY_BTN = pygame.Rect(790, 345, 230, 56)
-DISCARD_BTN = pygame.Rect(790, 415, 230, 46)
-CONTINUE_BTN = pygame.Rect(450, 560, 200, 56)
+PLAY_BTN = pygame.Rect(790, 345, 208, 60)
+DISCARD_BTN = pygame.Rect(790, 415, 208, 60)
+CONTINUE_BTN = pygame.Rect(446, 560, 208, 60)
 
 
 def draw_button(rect, label, enabled, mouse, color=RED):
     hot = enabled and rect.collidepoint(mouse)
-    fill = PANEL_LIGHT if hot else PANEL
-    border = color if enabled else (70, 65, 78)
-    pygame.draw.rect(canvas, fill, rect, border_radius=10)
-    pygame.draw.rect(canvas, border, rect, 3, border_radius=10)
-    draw_text(label, F_MED, WHITE if enabled else (95, 90, 105),
+    sprite = button_sprite("red" if (color == RED and enabled) else "gray", rect.size)
+    if sprite is not None:
+        img = sprite.copy()
+        if hot:
+            img.fill((34, 20, 20), special_flags=pygame.BLEND_RGB_ADD)
+        elif not enabled:
+            img.fill((18, 18, 18), special_flags=pygame.BLEND_RGB_SUB)
+        canvas.blit(img, rect)
+        pygame.draw.rect(canvas, color if enabled else (70, 65, 78), rect, 2)
+    else:
+        fill = PANEL_LIGHT if hot else PANEL
+        pygame.draw.rect(canvas, fill, rect, border_radius=10)
+        pygame.draw.rect(canvas, color if enabled else (70, 65, 78), rect, 3, border_radius=10)
+    draw_text(label, F_MED, WHITE if enabled else (110, 105, 120),
               rect.centerx, rect.centery, center=True)
 
 
@@ -832,16 +866,18 @@ def draw_battle(g, mouse):
     draw_button(PLAY_BTN, "PLAY", can_play, mouse)
     can_disc = bool(sel) and g.discards > 0 and g.lock <= 0
     draw_button(DISCARD_BTN, "DISCARD  %d" % g.discards, can_disc, mouse, GRAY)
-    draw_text("SPACE PLAY   D DISCARD", F_SMALL, GRAY, 790, 475)
+    draw_text("SPACE PLAY   D DISCARD", F_SMALL, GRAY, 790, 485)
 
     # Player panel
     pp = pygame.Rect(50, 560, 1000, 100)
     pygame.draw.rect(canvas, PANEL, pp, border_radius=15)
     pygame.draw.rect(canvas, PANEL_LIGHT, pp, 2, border_radius=15)
-    hi = health_icon(30)
-    canvas.blit(hi, hi.get_rect(midleft=(78, 589)))
-    draw_text("PLAYER HP: %d / %d" % (g.hp, g.max_hp), F_MED, WHITE, 116, 578)
-    draw_bar(80, 620, 300, 18, g.hp / g.max_hp, RED if g.hp > 12 else (255, 90, 90))
+    draw_text("PLAYER HP: %d / %d" % (g.hp, g.max_hp), F_MED, WHITE, 80, 574)
+    bar = health_bar(g.hp / g.max_hp)
+    if bar is not None:
+        canvas.blit(bar, (78, 604))
+    else:
+        draw_bar(80, 620, 300, 18, g.hp / g.max_hp, RED if g.hp > 12 else (255, 90, 90))
     draw_text("COINS: %d" % g.coins, F_MED, GOLD, 420, 578)
     draw_text("ITEMS: %d / %d" % (len(g.items), MAX_ITEMS), F_MED, WHITE, 560, 578)
     for i in range(MAX_ITEMS):
