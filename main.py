@@ -4,11 +4,12 @@ A pixel-art card battle: defeat the seven sins, one boss at a time.
 
 Controls
   Mouse         click cards / buttons / items
-  SPACE/ENTER   play selected cards  (also: start, continue)
+  SPACE/ENTER   play selected cards  (also: continue, back to menu from end screens)
   D             discard selected cards (2 per fight)
   1 / 2 / 3     use item slot (in the shop: buy offer)
   R             restart after game over
-  ESC           quit
+  M             mute / unmute
+  ESC           back to the main menu (in the menu: exit)
 """
 import math
 import os
@@ -17,6 +18,7 @@ import sys
 
 import pygame
 
+pygame.mixer.pre_init(44100, -16, 2, 512)
 pygame.init()
 
 # ----------------------------------------------------------------------------
@@ -261,6 +263,8 @@ def draw_background(index, t):
 # ----------------------------------------------------------------------------
 import gothic_ui as gui
 import sprites
+from audio import AudioManager
+from menu import MainMenu
 
 
 def symbol(name, k=1):
@@ -373,6 +377,14 @@ def button_sprite(kind, size):
 
 
 # ----------------------------------------------------------------------------
+# Audio and main menu
+# ----------------------------------------------------------------------------
+AUDIO = AudioManager(asset("audio", "sfx"), asset("audio", "music"))
+MENU = MainMenu(asset("images", "ui", "buttons", "menu buttons.png"), AUDIO,
+                {"title": F_TITLE, "med": F_MED, "small": F_SMALL}, draw_text, (WIDTH, HEIGHT))
+
+
+# ----------------------------------------------------------------------------
 # Game data
 # ----------------------------------------------------------------------------
 BOSSES = [
@@ -480,10 +492,31 @@ def combo_damage(cards, dagger=False):
 # ----------------------------------------------------------------------------
 class Game:
     def __init__(self):
-        self.state = "title"
+        self.state = "menu"
         self.time = 0.0
         self.embers = gui.Embers(WIDTH, HEIGHT)
+        self.quit_requested = False
+        # screen fade: starts black and fades in
+        self.fade_alpha = 255.0
+        self.fade_state = "in"        # None, "out" (to black) or "in" (from black)
+        self.fade_cb = None
+        self.fade_out_t = 0.35
+        self.fade_in_t = 0.6
         self.reset()
+
+    @property
+    def fading(self):
+        return self.fade_state is not None
+
+    def start_fade(self, callback, out=0.35, inn=0.5):
+        """Fade to black, run callback while black, then fade back in."""
+        if self.fading:
+            return
+        self.fade_state = "out"
+        self.fade_cb = callback
+        self.fade_out_t = max(0.01, out)
+        self.fade_in_t = inn
+
 
     # -- setup ---------------------------------------------------------------
     def reset(self):
@@ -564,8 +597,10 @@ class Game:
             return
         if card.selected:
             card.selected = False
+            AUDIO.play("select")
         elif len(self.selected()) < self.max_sel:
             card.selected = True
+            AUDIO.play("select")
 
     def send_flying(self, card, vx=0, vy=-260):
         self.flying.append([card, card.x, card.y, vx, vy, 0.7])
@@ -600,6 +635,8 @@ class Game:
         name, mult, dmg = combo_damage(sel, self.dagger)
         self.dagger = False
         self.last_play = name
+        AUDIO.play("confirm")
+        AUDIO.play("boss_hit", delay=0.08)
         for c in sel:
             c.hidden = False
             self.hand.remove(c)
@@ -659,6 +696,7 @@ class Game:
             back = max(1, int(atk * 0.25))
             self.boss_hp -= back
             self.boss_flash = 0.35
+            AUDIO.play("boss_hit")
             self.add_float("REFLECTED -%d" % back, 740, 118, (150, 200, 235), big=True)
             self.msg += "   |   MIRROR BLOCKS %d AND REFLECTS %d" % (atk, back)
             if self.boss_hp <= 0:
@@ -667,6 +705,7 @@ class Game:
             return
         self.hp -= atk
         self.hurt_flash = 0.45
+        AUDIO.play("hurt", delay=0.3)
         self.shake = max(self.shake, 0.4)
         self.add_float("-%d HP" % atk, 200, 560, RED, big=True)
         self.msg += "   |   %s HITS YOU FOR %d" % (self.boss["name"], atk)
@@ -685,6 +724,7 @@ class Game:
             self.msg = "SELECT CARDS TO DISCARD"
             return
         self.discards -= 1
+        AUDIO.play("select")
         for c in sel:
             self.hand.remove(c)
             self.discard_pile.append(c)
@@ -696,6 +736,7 @@ class Game:
         if self.state != "battle" or self.lock > 0 or slot >= len(self.items):
             return
         item = self.items.pop(slot)
+        AUDIO.play("drink" if item == "chalice" else ("boss_hit" if item == "rose" else "confirm"))
         if item == "chalice":
             healed = min(10, self.max_hp - self.hp)
             self.hp += healed
@@ -724,6 +765,7 @@ class Game:
             self.msg = "THE BAG HOLDS 4 COINS"
 
     def win_battle(self):
+        AUDIO.play("victory", delay=0.3)
         reward = 4 + self.boss_i
         self.coins += reward
         for c in self.hand:
@@ -750,17 +792,33 @@ class Game:
             self.shop_msg = "NOT ENOUGH COINS"
         else:
             self.coins -= item["price"]
+            AUDIO.play("confirm")
             self.items.append(key)
             self.offers[idx][1] = True
             self.shop_msg = "BOUGHT %s" % item["name"]
 
     def next_boss(self):
+        AUDIO.play("confirm")
         self.state = "battle"
         self.start_battle(self.boss_i + 1)
 
     # -- per-frame update ------------------------------------------------------
     def update(self, dt, mouse):
         self.time += dt
+        AUDIO.update(dt)
+        if self.state == "menu":
+            MENU.update(dt, mouse)
+        if self.fade_state == "out":
+            self.fade_alpha = min(255.0, self.fade_alpha + dt / self.fade_out_t * 255.0)
+            if self.fade_alpha >= 255.0:
+                cb, self.fade_cb = self.fade_cb, None
+                if cb:
+                    cb()
+                self.fade_state = "in" if self.fade_in_t > 0 else None
+        elif self.fade_state == "in":
+            self.fade_alpha = max(0.0, self.fade_alpha - dt / self.fade_in_t * 255.0)
+            if self.fade_alpha <= 0.0:
+                self.fade_state = None
         self.lock = max(0.0, self.lock - dt)
         self.shake = max(0.0, self.shake - dt)
         self.shown_boss_hp += (self.boss_hp - self.shown_boss_hp) * min(1.0, dt * 3.0)
@@ -1156,30 +1214,6 @@ def draw_battle(g, mouse):
             canvas.blit(tip, tip.get_rect(center=box.center))
 
 
-def draw_title(g, mouse):
-    draw_background(0, g.time)
-    draw_text("SEVENFOLD", F_TITLE, GOLD, WIDTH // 2, 120, center=True)
-    draw_text("THE HOUSE OF SINS", F_MED, GRAY, WIDTH // 2, 178, center=True)
-
-    lines = [
-        "SEVEN SINS GUARD THE HOUSE. EACH HOLDS A POWER.",
-        "PLAY 1-3 CARDS PER TURN. PAIRS, FLUSHES AND STRAIGHTS HIT HARDER.",
-        "WIN COINS, BUY RELICS, AND BRING EACH SIN DOWN.",
-    ]
-    for i, line in enumerate(lines):
-        draw_text(line, F_SMALL, WHITE, WIDTH // 2, 250 + i * 28, center=True)
-
-    for i, b in enumerate(BOSSES):
-        bob = int(math.sin(g.time * 2 + i) * 6)
-        icon = boss_icon(b, 96)
-        canvas.blit(icon, icon.get_rect(center=(WIDTH // 2 - 330 + i * 110, 390 + bob)))
-
-    blink = int(g.time * 2) % 2 == 0
-    if blink:
-        draw_text("PRESS ENTER TO BEGIN", F_MED, WHITE, WIDTH // 2, 560, center=True)
-    draw_text("CLICK  /  SPACE  /  ENTER", F_SMALL, GRAY, WIDTH // 2, 600, center=True)
-
-
 def shop_rects():
     return [pygame.Rect(120 + i * 300, 200, 260, 270) for i in range(3)]
 
@@ -1227,16 +1261,47 @@ def draw_end(g, mouse, won):
                   WIDTH // 2, 290, center=True)
     icon = boss_icon(g.boss, 128)
     canvas.blit(icon, icon.get_rect(center=(WIDTH // 2, 434)))
-    draw_text("PRESS R TO PLAY AGAIN", F_MED, WHITE, WIDTH // 2, 590, center=True)
+    draw_text("PRESS R TO PLAY AGAIN", F_MED, WHITE, WIDTH // 2, 580, center=True)
+    draw_text("ENTER  -  MAIN MENU", F_SMALL, GRAY, WIDTH // 2, 622, center=True)
+
+
+# ----------------------------------------------------------------------------
+# Screen flow
+# ----------------------------------------------------------------------------
+def go_play(g):
+    """Menu -> new game, with a fade and a music crossfade."""
+    AUDIO.play_music("game")
+
+    def begin():
+        g.reset()
+        g.state = "battle"
+    g.start_fade(begin, out=0.35, inn=0.6)
+
+
+def go_menu(g):
+    """Any screen -> main menu."""
+    AUDIO.play_music("menu")
+
+    def show():
+        g.state = "menu"
+        MENU.reset()
+    g.start_fade(show, out=0.3, inn=0.5)
+
+
+def go_exit(g):
+    """Fade the music and screen out, then quit."""
+    AUDIO.play_music(None)
+
+    def quit_now():
+        g.quit_requested = True
+    g.start_fade(quit_now, out=0.5, inn=0)
 
 
 # ----------------------------------------------------------------------------
 # Main loop
 # ----------------------------------------------------------------------------
 def handle_click(g, pos):
-    if g.state == "title":
-        g.state = "battle"
-    elif g.state == "battle":
+    if g.state == "battle":
         if PLAY_BTN.collidepoint(pos):
             g.play()
             return
@@ -1258,18 +1323,13 @@ def handle_click(g, pos):
                 return
         if CONTINUE_BTN.collidepoint(pos):
             g.next_boss()
-    elif g.state in ("gameover", "victory"):
-        pass
 
 
 def handle_key(g, key):
     if key == pygame.K_ESCAPE:
-        pygame.quit()
-        sys.exit()
-    if g.state == "title":
-        if key in (pygame.K_RETURN, pygame.K_SPACE):
-            g.state = "battle"
-    elif g.state == "battle":
+        go_menu(g)
+        return
+    if g.state == "battle":
         if key in (pygame.K_RETURN, pygame.K_SPACE):
             g.play()
         elif key == pygame.K_d:
@@ -1283,13 +1343,36 @@ def handle_key(g, key):
             g.next_boss()
     elif g.state in ("gameover", "victory"):
         if key == pygame.K_r:
+            AUDIO.play("confirm")
             g.reset()
             g.state = "battle"
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            AUDIO.play("confirm")
+            go_menu(g)
+
+
+def dispatch_event(g, event):
+    """Route one pygame event to the menu or the game."""
+    if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
+        AUDIO.toggle_mute()
+        return
+    if g.fading:
+        return                      # ignore input during screen fades
+    if g.state == "menu":
+        action = MENU.handle_event(event)
+        if action == "play":
+            go_play(g)
+        elif action == "exit":
+            go_exit(g)
+    elif event.type == pygame.KEYDOWN:
+        handle_key(g, event.key)
+    elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        handle_click(g, event.pos)
 
 
 def render(g, mouse):
-    if g.state == "title":
-        draw_title(g, mouse)
+    if g.state == "menu":
+        MENU.draw(canvas, mouse)
     elif g.state == "battle":
         draw_battle(g, mouse)
     elif g.state == "shop":
@@ -1299,6 +1382,9 @@ def render(g, mouse):
     elif g.state == "victory":
         draw_end(g, mouse, True)
 
+    if AUDIO.muted:
+        draw_text("MUTED", F_SMALL, RED, WIDTH - 16, 12, right=True)
+
     ox = oy = 0
     if g.shake > 0:
         amp = min(10, g.shake * 24)
@@ -1306,10 +1392,15 @@ def render(g, mouse):
         oy = random.randint(-int(amp), int(amp))
     screen.fill(BLACK)
     screen.blit(canvas, (ox, oy))
+    if g.fade_alpha > 0:
+        veil = pygame.Surface((WIDTH, HEIGHT))
+        veil.set_alpha(int(g.fade_alpha))
+        screen.blit(veil, (0, 0))
 
 
 def main():
     g = Game()
+    AUDIO.play_music("menu")
     running = True
     while running:
         dt = clock.tick(60) / 1000.0
@@ -1317,13 +1408,13 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
-            elif event.type == pygame.KEYDOWN:
-                handle_key(g, event.key)
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                handle_click(g, event.pos)
+            else:
+                dispatch_event(g, event)
         g.update(dt, mouse)
         render(g, mouse)
         pygame.display.flip()
+        if g.quit_requested:
+            running = False
 
     pygame.quit()
     sys.exit()
