@@ -390,22 +390,22 @@ MENU = MainMenu(asset("images", "ui", "buttons", "menu buttons.png"), AUDIO,
 BOSSES = [
     dict(key="gluttony", name="GLUTTONY", sym="pig", hp=60, atk=4,
          color=(215, 130, 60), bg=0,
-         ability="FEAST: EVERY ATTACK ALSO DRAINS 10 EXTRA HP"),
+         ability="FEAST: EVERY ATTACK ALSO DRAINS 4 EXTRA HP"),
     dict(key="sloth", name="SLOTH", sym="snail", hp=90, atk=5,
          color=(130, 150, 210), bg=2,
-         ability="SLUMBER: 30% CHANCE TO SKIP YOUR TURN AND HIT YOU"),
+         ability="SLUMBER: 15% CHANCE TO SKIP YOUR TURN AND HIT YOU"),
     dict(key="greed", name="GREED", sym="frog", hp=115, atk=6,
          color=GOLD, bg=3,
-         ability="HOARD: YOUR COINS DROP TO ZERO EVERY TURN"),
+         ability="HOARD: STEALS UP TO 2 COINS EACH TURN"),
     dict(key="lust", name="LUST", sym="goat", hp=130, atk=7,
          color=(225, 75, 130), bg=1,
          ability="OBSESSION: PLAY THE MARKED CARD WITH 1-2 OTHERS"),
     dict(key="envy", name="ENVY", sym="snake", hp=150, atk=8,
          color=GREEN, bg=2,
-         ability="COVET: YOU CAN HOLD ONLY 3 CARDS"),
+         ability="COVET: YOU CAN HOLD ONLY 4 CARDS"),
     dict(key="wrath", name="WRATH", sym="wolf", hp=175, atk=9,
          color=(220, 65, 65), bg=3,
-         ability="RAGE: ATTACK GROWS BY 2 EVERY TURN"),
+         ability="RAGE: ATTACK GROWS BY 1 EVERY 2 TURNS"),
     dict(key="pride", name="PRIDE", sym="lion", hp=200, atk=10,
          color=(190, 200, 255), bg=1,
          ability="HUBRIS: YOU CANNOT DISCARD CARDS"),
@@ -422,7 +422,7 @@ ITEMS = {
 
 HAND_SIZE = 5
 MAX_ITEMS = 3
-START_HP = 40
+START_HP = 45
 START_COINS = 5
 DISCARDS_PER_FIGHT = 2
 DECK_POS = (80, 345)
@@ -542,7 +542,7 @@ class Game:
         self.boss_flash = 0.0
         self.hurt_flash = 0.0
         key = self.boss["key"]
-        self.hand_size = 3 if key == "envy" else HAND_SIZE
+        self.hand_size = 4 if key == "envy" else HAND_SIZE
         self.forced = None
         self.dagger = False
         self.last_skip = False
@@ -609,16 +609,16 @@ class Game:
         key = self.boss["key"]
         atk = self.boss["atk"]
         if key == "gluttony":
-            return atk + 10
+            return atk + 4
         if key == "wrath":
-            return atk + 2 * self.turn
+            return atk + self.turn // 2
         return atk
 
     def attack_text(self):
         if self.charm:
             return "LANTERN LIT - ATTACK SKIPPED"
         if self.boss["key"] == "gluttony":
-            return "NEXT ATTACK: %d  (%d + 10 DRAIN)" % (self.attack_value(), self.boss["atk"])
+            return "NEXT ATTACK: %d  (%d + 4 DRAIN)" % (self.attack_value(), self.boss["atk"])
         return "NEXT ATTACK: %d" % self.attack_value()
 
     # -- actions -------------------------------------------------------------
@@ -667,10 +667,10 @@ class Game:
             self.lock = 0.55
 
     def sloth_check(self):
-        """Sloth: 30% chance your turn is skipped and the boss attacks again."""
+        """Sloth: 15% chance your turn is skipped and the boss attacks again."""
         if self.boss["key"] != "sloth":
             return
-        if not self.last_skip and random.random() < 0.30:
+        if not self.last_skip and random.random() < 0.15:
             self.last_skip = True
             self.add_float("ZZZ", 640, 150, self.boss["color"], big=True)
             self.msg = "SLOTH PUTS YOU TO SLEEP - YOUR TURN IS SKIPPED"
@@ -683,8 +683,9 @@ class Game:
     def boss_turn(self):
         key = self.boss["key"]
         if key == "greed" and self.coins > 0:
-            self.coins = 0
-            self.add_float("COINS LOST", 245, 600, GOLD)
+            stolen = min(2, self.coins)
+            self.coins -= stolen
+            self.add_float("-%d COINS" % stolen, 245, 600, GOLD)
 
         atk = self.attack_value()
         if self.charm:
