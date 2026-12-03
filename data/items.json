@@ -1,0 +1,17 @@
+{
+  "consumables": {
+    "ward_lantern":  {"name": "WARD LANTERN",  "icon": "lantern", "rarity": "common", "price": [6, 8],
+                      "desc": "GAIN 8 SHIELD", "effect": {"shield": 8}},
+    "thorn_rose":    {"name": "THORN ROSE",    "icon": "rose",    "rarity": "common", "price": [6, 8],
+                      "desc": "BOSS GETS 3 POISON FOR 3 TURNS", "effect": {"boss_status": {"poison": [3, 3]}}},
+    "whetstone":     {"name": "WHETSTONE",     "icon": "dagger",  "rarity": "common", "price": [6, 8],
+                      "desc": "YOUR NEXT PLAY DEALS 1.5X", "effect": {"damage_mult": 1.5}},
+    "silver_mirror": {"name": "SILVER MIRROR", "icon": "mirror",  "rarity": "rare",   "price": [10, 13],
+                      "desc": "BLOCK THE NEXT ATTACK, REFLECT 50%", "effect": {"mirror": 0.5}}
+  },
+  "healing": {
+    "golden_chalice": {"name": "GOLDEN CHALICE", "icon": "chalice", "price": [8, 10],
+                       "desc": "RESTORE 12 HP NOW", "heal": 12}
+  },
+  "shop": {"consumables": 2, "healing": 1, "rare_chance": 0.25}
+}

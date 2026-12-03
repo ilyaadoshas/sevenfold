@@ -2,14 +2,18 @@
 SEVENFOLD - The House of Sins
 A pixel-art card battle: defeat the seven sins, one boss at a time.
 
+Every run starts identically (45 HP, 3 coins) and death means starting over.
+Rules live in core/ and systems/, numbers in data/*.json; this file is the
+screen: drawing, input and sound.
+
 Controls
-  Mouse         click cards / buttons / items
-  SPACE/ENTER   play selected cards  (also: continue, back to menu from end screens)
+  Mouse         click cards / buttons / items (hover icons for tooltips)
+  SPACE/ENTER   play the selected 1-5 cards (also: continue, menu from end screens)
   D             discard selected cards (2 per fight)
-  1 / 2 / 3     use item slot (in the shop: buy offer)
-  R             restart after game over
+  1 / 2 / 3     use consumable (in the shop: buy offer)
+  R             new run after game over
   M             mute / unmute
-  ESC           back to the main menu (in the menu: exit)
+  ESC           back to the main menu (abandons the run; in the menu: exit)
 """
 import math
 import os
@@ -265,6 +269,12 @@ import gothic_ui as gui
 import sprites
 from audio import AudioManager
 from menu import MainMenu
+from core import data as gdata
+from core.run_state import RunState
+from systems import item_system
+from systems.card_system import combo_table
+from systems.combat import Battle
+from systems.shop_system import Shop
 
 
 def symbol(name, k=1):
@@ -307,10 +317,6 @@ def load_icon(folder, name, fallback_sym, box):
 
 def boss_icon(boss, box=128):
     return load_icon("bosses", boss["key"], boss["sym"], box)
-
-
-def item_icon(key, box=32):
-    return load_icon("items", key, ITEMS[key]["sym"], box)
 
 
 # ----------------------------------------------------------------------------
@@ -385,67 +391,36 @@ MENU = MainMenu(asset("images", "ui", "buttons", "menu buttons.png"), AUDIO,
 
 
 # ----------------------------------------------------------------------------
-# Game data
+# Game data (rules live in core/ and systems/, numbers in data/*.json)
 # ----------------------------------------------------------------------------
-BOSSES = [
-    dict(key="gluttony", name="GLUTTONY", sym="pig", hp=60, atk=4,
-         color=(215, 130, 60), bg=0,
-         ability="FEAST: EVERY ATTACK ALSO DRAINS 4 EXTRA HP"),
-    dict(key="sloth", name="SLOTH", sym="snail", hp=90, atk=5,
-         color=(130, 150, 210), bg=2,
-         ability="SLUMBER: 15% CHANCE TO SKIP YOUR TURN AND HIT YOU"),
-    dict(key="greed", name="GREED", sym="frog", hp=115, atk=6,
-         color=GOLD, bg=3,
-         ability="HOARD: STEALS UP TO 2 COINS EACH TURN"),
-    dict(key="lust", name="LUST", sym="goat", hp=130, atk=7,
-         color=(225, 75, 130), bg=1,
-         ability="OBSESSION: PLAY THE MARKED CARD WITH 1-2 OTHERS"),
-    dict(key="envy", name="ENVY", sym="snake", hp=150, atk=8,
-         color=GREEN, bg=2,
-         ability="COVET: YOU CAN HOLD ONLY 4 CARDS"),
-    dict(key="wrath", name="WRATH", sym="wolf", hp=175, atk=9,
-         color=(220, 65, 65), bg=3,
-         ability="RAGE: ATTACK GROWS BY 1 EVERY 2 TURNS"),
-    dict(key="pride", name="PRIDE", sym="lion", hp=200, atk=10,
-         color=(190, 200, 255), bg=1,
-         ability="HUBRIS: YOU CANNOT DISCARD CARDS"),
-]
-
-ITEMS = {
-    "lantern": dict(name="LANTERN", price=4, sym="lantern", desc="THE BOSS SKIPS ITS NEXT ATTACK"),
-    "chalice": dict(name="GOLDEN CHALICE", price=3, sym="chalice", desc="RESTORE 10 HP"),
-    "rose": dict(name="ROSE", price=3, sym="rose", desc="DEAL 10 DAMAGE TO THE BOSS"),
-    "bag": dict(name="BAG OF GOLD", price=2, sym="bag", desc="OPEN IT FOR 4 COINS"),
-    "dagger": dict(name="DAGGER", price=3, sym="dagger", desc="YOUR NEXT PLAY DEALS 1.25X DAMAGE"),
-    "mirror": dict(name="MIRROR", price=3, sym="mirror", desc="REFLECT 25% OF THE BOSS ATTACK BACK AT IT"),
-}
-
-HAND_SIZE = 5
-MAX_ITEMS = 3
-START_HP = 45
-START_COINS = 5
-DISCARDS_PER_FIGHT = 2
+BAL = gdata.balance()
+HAND_SIZE = BAL["hand_size"]
+MAX_ITEMS = BAL["consumable_slots"]
+DISCARDS_PER_FIGHT = BAL["discards_per_battle"]
+STATUS_DEFS = BAL["statuses"]
 DECK_POS = (80, 345)
 HAND_Y = 345
 HAND_CENTER_X = 470
 CARD_GAP = 14
+BLUE = (110, 160, 235)
+
+INTENT_HELP = {
+    "attack": ("ATTACK", "DEALS DAMAGE. SHIELD ABSORBS IT FIRST."),
+    "heavy": ("HEAVY ATTACK", "A BIG HIT. SEE THE CHARGE TURN BEFORE IT."),
+    "charge": ("CHARGING", "NO DAMAGE NOW. A HEAVY ATTACK IS COMING NEXT."),
+    "defend": ("DEFEND", "THE BOSS GAINS ARMOR THAT ABSORBS YOUR DAMAGE."),
+    "special": ("SPECIAL", "DAMAGE PLUS A STATUS EFFECT ON YOU."),
+    "disrupt": ("DISRUPT", "INTERFERES WITH YOUR CARDS OR COINS."),
+    "recover": ("RECOVER", "THE BOSS HEALS AND CLEARS ITS DEBUFFS."),
+}
 
 
-class Card:
-    def __init__(self, suit, rank):
-        self.suit = suit
-        self.rank = rank
-        self.value = 14 if rank == 1 else rank
-        self.x = 0.0
-        self.y = 0.0
-        self.selected = False
-        self.hidden = False
-        self.hover = 0.0                      # 0..1, eased hover amount
-        self.phase = random.uniform(0, 6.28)  # desynchronises glow pulses
+def boss_color(boss):
+    return tuple(boss["color"])
 
-    @property
-    def image(self):
-        return CARD_BACK_ALT if self.hidden else CARD_FACES[(self.suit, self.rank)]
+
+def card_image(card):
+    return CARD_FACES[(card.suit, card.rank)]
 
 
 def card_hit_rect(card):
@@ -454,43 +429,19 @@ def card_hit_rect(card):
     return pygame.Rect(int(card.x), HAND_Y - 26, CARD_W, CARD_H + 26)
 
 
-def combo(cards):
-    """Return (name, multiplier) for 1-3 cards."""
-    n = len(cards)
-    ranks = sorted(c.rank for c in cards)
-    suited = len({c.suit for c in cards}) == 1
-    if n == 1:
-        return "SINGLE", 1.0
-    if n == 2:
-        if ranks[0] == ranks[1]:
-            return "PAIR", 2.0
-        if suited:
-            return "SUITED", 1.5
-        return "DUO", 1.0
-    if len(set(ranks)) == 1:
-        return "THREE OF A KIND", 3.0
-    straight = (ranks[1] == ranks[0] + 1 and ranks[2] == ranks[1] + 1) or ranks == [1, 12, 13]
-    if straight and suited:
-        return "STRAIGHT FLUSH", 4.0
-    if straight:
-        return "STRAIGHT", 2.5
-    if suited:
-        return "FLUSH", 2.0
-    if len(set(ranks)) == 2:
-        return "PAIR", 2.0
-    return "SCATTER", 1.0
+def item_info(key):
+    items = gdata.items()
+    return items["consumables"].get(key) or items["healing"][key]
 
 
-def combo_damage(cards, dagger=False):
-    name, mult = combo(cards)
-    dmg = sum(c.value for c in cards) * mult * (1.25 if dagger else 1.0)
-    return name, mult, int(dmg)
+def item_icon(key, box=32):
+    return load_icon("items", item_info(key)["icon"], item_info(key)["icon"], box)
 
 
-# ----------------------------------------------------------------------------
-# Game logic
-# ----------------------------------------------------------------------------
 class Game:
+    """Connects the rules engine (RunState + Battle) to the screen: it turns
+    engine events into floating numbers, flashes, sounds and messages."""
+
     def __init__(self):
         self.state = "menu"
         self.time = 0.0
@@ -502,8 +453,11 @@ class Game:
         self.fade_cb = None
         self.fade_out_t = 0.35
         self.fade_in_t = 0.6
-        self.reset()
+        self.timers = []              # [seconds_left, callback]
+        self.tips = []                # hover tooltips collected while drawing
+        self.new_run()
 
+    # ------------------------------------------------------------------ fades / timers
     @property
     def fading(self):
         return self.fade_state is not None
@@ -517,293 +471,262 @@ class Game:
         self.fade_out_t = max(0.01, out)
         self.fade_in_t = inn
 
+    def schedule(self, delay, fn):
+        self.timers.append([delay, fn])
 
-    # -- setup ---------------------------------------------------------------
-    def reset(self):
-        self.hp = START_HP
-        self.shown_hp = float(START_HP)
-        self.max_hp = START_HP
-        self.boss_flash = 0.0
-        self.hurt_flash = 0.0
-        self.coins = START_COINS
-        self.items = []
-        self.boss_i = 0
+    # ------------------------------------------------------------------ run lifecycle
+    def new_run(self):
+        """A completely fresh run: nothing carries over from the last one."""
+        self.run = RunState()
+        self.shop = None
+        self.shop_msg = ""
+        self.summary = None
+        self.shown_hp = float(self.run.hp)
+        self.timers = []
+        self.start_battle()
+
+    def start_battle(self):
+        self.battle = Battle(self.run)
+        self.boss = self.battle.boss_def
+        self.shown_boss_hp = float(self.battle.boss_hp)
         self.floats = []
         self.flying = []
         self.shake = 0.0
-        self.offers = []
-        self.start_battle(0)
-
-    def start_battle(self, i):
-        self.boss_i = i
-        self.boss = BOSSES[i]
-        self.boss_hp = self.boss["hp"]
-        self.shown_boss_hp = float(self.boss_hp)
         self.boss_flash = 0.0
         self.hurt_flash = 0.0
-        key = self.boss["key"]
-        self.hand_size = 4 if key == "envy" else HAND_SIZE
-        self.forced = None
-        self.dagger = False
-        self.last_skip = False
-        self.deck = [Card(s, r) for s in range(4) for r in range(1, 14)]
-        random.shuffle(self.deck)
-        self.discard_pile = []
-        self.hand = []
-        self.turn = 0
-        self.discards = 0 if key == "pride" else DISCARDS_PER_FIGHT
-        self.reflect = False
-        self.charm = False
-        self.max_sel = 3
-        self.msg = "A NEW SIN STIRS... PLAY YOUR CARDS"
-        self.last_play = ""
         self.lock = 0.0
-        self.draw_up()
-        self.begin_turn()
+        self._view_ids = set()
+        self.msg = "%s - %s" % (self.boss["name"], self.boss["title"])
+        self.sync_hand()
+        self.process_events()
 
-    # -- helpers -------------------------------------------------------------
+    def sync_hand(self):
+        """New cards in the hand fly in from the deck."""
+        ids = {c.id for c in self.battle.hand}
+        for c in self.battle.hand:
+            if c.id not in self._view_ids:
+                c.x, c.y = DECK_POS
+                c.selected = False
+                c.hover = 0.0
+        self._view_ids = ids
+        for c in self.battle.hand:
+            if c.id == self.battle.forced_id:
+                c.selected = True                  # the marked card is always part of the play
+            elif c.id in self.battle.locked_ids:
+                c.selected = False
+
+    def selected(self):
+        return [c for c in self.battle.hand if c.selected]
+
+    # ------------------------------------------------------------------ helpers
     def add_float(self, text, x, y, color=WHITE, big=False):
         self.floats.append([text, float(x), float(y), color, 1.2, big])
 
-    def draw_up(self):
-        while len(self.hand) < self.hand_size:
-            if not self.deck:
-                self.deck = self.discard_pile
-                self.discard_pile = []
-                random.shuffle(self.deck)
-            if not self.deck:
-                break
-            card = self.deck.pop()
-            card.x, card.y = DECK_POS
-            card.selected = False
-            card.hidden = False
-            self.hand.append(card)
+    def send_flying(self, card, vx=0, vy=-260):
+        self.flying.append([card, card.x, card.y, vx, vy, 0.7])
+        card.selected = False
 
-    def begin_turn(self):
-        for c in self.hand:
-            c.selected = False
-            c.hidden = False
-        self.forced = None
-        self.max_sel = 3
-        if self.boss["key"] == "lust" and self.hand:
-            self.forced = random.choice(self.hand)
-            self.forced.selected = True
+    def process_events(self):
+        """Turn engine events into floating text, flashes, sounds and a message."""
+        b = self.battle
+        parts = []
+        info = {}
+        for e in b.pop_events():
+            t = e["type"]
+            if t == "play":
+                info = e
+            elif t == "damage_boss":
+                self.boss_flash = 0.35
+                self.shake = max(self.shake, 0.18 + min(e["amount"], 80) / 400)
+                AUDIO.play("boss_hit", delay=0.08)
+                self.add_float("-%d" % e["dealt"] if e["dealt"] else "BLOCKED", 780, 118, WHITE, big=True)
+                if e["absorbed"]:
+                    self.add_float("%d ARMOR" % e["absorbed"], 780, 152, BLUE)
+                txt = "%s = %d DAMAGE" % (info.get("combo", "PLAY"), e["amount"])
+                if e["pierce"]:
+                    txt += " (PIERCES)"
+                parts.append(txt)
+            elif t == "heal":
+                self.add_float("+%d HP" % e["amount"], 200, 556, GREEN, big=True)
+                parts.append("+%d HP" % e["amount"])
+            elif t == "shield":
+                self.add_float("+%d SHIELD" % e["amount"], 200, 536, BLUE)
+                parts.append("+%d SHIELD" % e["amount"])
+            elif t == "coin":
+                self.add_float("+%d COIN" % e["amount"], 245, 600, GOLD)
+                parts.append("+%d COIN" % e["amount"])
+            elif t == "player_hit":
+                loss = e["hp_loss"]
+                why = e.get("why", "")
+                if loss > 0:
+                    self.hurt_flash = 0.45
+                    self.shake = max(self.shake, 0.4)
+                    AUDIO.play("hurt", delay=0.3)
+                    self.add_float("-%d HP" % loss, 200, 556, RED, big=True)
+                    parts.append("%s HITS YOU FOR %d" % (why or "BOSS", loss) if why not in ("BLEED", "POISON", "BURN", "REBUKE")
+                                 else "%s -%d HP" % (why, loss))
+                else:
+                    self.add_float("BLOCKED", 200, 556, BLUE, big=True)
+                    parts.append("%s BLOCKED" % why)
+            elif t == "reflect":
+                self.boss_flash = 0.35
+                AUDIO.play("boss_hit")
+                self.add_float("REFLECTED -%d" % e["amount"], 740, 118, (150, 200, 235), big=True)
+                parts.append("MIRROR REFLECTS %d" % e["amount"])
+            elif t == "boss_heal":
+                self.add_float("+%d" % e["amount"], 800, 152, GREEN)
+                parts.append("BOSS HEALS %d" % e["amount"])
+            elif t == "boss_armor":
+                self.add_float("+%d ARMOR" % e["amount"], 800, 152, BLUE)
+                parts.append("BOSS +%d ARMOR" % e["amount"])
+            elif t == "boss_dot":
+                self.add_float("-%d %s" % (e["amount"], e["name"].upper()), 800, 118, GREEN)
+            elif t == "status":
+                name = STATUS_DEFS[e["name"]]["name"]
+                col = tuple(STATUS_DEFS[e["name"]]["color"])
+                if e["target"] == "player":
+                    self.add_float(name + "!", 200, 516, col)
+                    parts.append("YOU GAIN " + name)
+                else:
+                    self.add_float(name + "!", 800, 176, col)
+            elif t == "interrupt":
+                AUDIO.play("confirm")
+                self.shake = max(self.shake, 0.35)
+                self.add_float("INTERRUPTED!", 640, 170, GOLD, big=True)
+                parts.append("YOU INTERRUPTED %s" % e["label"])
+            elif t == "phase":
+                self.shake = max(self.shake, 0.5)
+                self.add_float(e["name"], 640, 150, boss_color(self.boss), big=True)
+                parts.append("PHASE: " + e["name"])
+            elif t == "steal":
+                self.add_float("-%d COIN" % e["amount"], 245, 600, GOLD)
+                parts.append("GREED STEALS %d COIN" % e["amount"])
+            elif t == "lock":
+                parts.append("%d CARDS LOCKED" % len(e["ids"]))
+            elif t == "tempt":
+                parts.append("A CARD TEMPTS YOU")
+            elif t == "cleanse":
+                parts.append("%s STOPPED" % e["name"].upper())
+            elif t == "discard":
+                parts.append("DISCARDED %d" % e["count"])
+                AUDIO.play("select")
+            elif t == "item_used":
+                AUDIO.play("confirm")
+            elif t == "boss_defeated":
+                AUDIO.play("victory", delay=0.3)
+            elif t == "msg":
+                parts.append(e["text"])
+        if parts:
+            self.msg = "   |   ".join(parts)
 
-    def selected(self):
-        return [c for c in self.hand if c.selected]
-
+    # ------------------------------------------------------------------ actions
     def toggle(self, card):
-        if self.lock > 0 or self.state != "battle" or card is self.forced:
+        b = self.battle
+        if self.lock > 0 or self.state != "battle" or b.result:
             return
+        if card.id in b.locked_ids:
+            self.msg = "THAT CARD IS LOCKED"
+            return
+        if card.id == b.forced_id:
+            return                                  # the marked card stays selected
         if card.selected:
             card.selected = False
             AUDIO.play("select")
-        elif len(self.selected()) < self.max_sel:
+        elif len(self.selected()) < BAL["max_play"]:
             card.selected = True
             AUDIO.play("select")
 
-    def send_flying(self, card, vx=0, vy=-260):
-        self.flying.append([card, card.x, card.y, vx, vy, 0.7])
-
-    def attack_value(self):
-        key = self.boss["key"]
-        atk = self.boss["atk"]
-        if key == "gluttony":
-            return atk + 4
-        if key == "wrath":
-            return atk + self.turn // 2
-        return atk
-
-    def attack_text(self):
-        if self.charm:
-            return "LANTERN LIT - ATTACK SKIPPED"
-        if self.boss["key"] == "gluttony":
-            return "NEXT ATTACK: %d  (%d + 4 DRAIN)" % (self.attack_value(), self.boss["atk"])
-        return "NEXT ATTACK: %d" % self.attack_value()
-
-    # -- actions -------------------------------------------------------------
-    def play(self):
-        if self.state != "battle" or self.lock > 0:
+    def play_selected(self):
+        b = self.battle
+        if self.state != "battle" or self.lock > 0 or b.result:
             return
         sel = self.selected()
         if not sel:
-            self.msg = "SELECT 1-%d CARDS FIRST" % self.max_sel
+            self.msg = "SELECT 1-%d CARDS FIRST" % BAL["max_play"]
             return
-        if self.forced is not None and len(sel) < 2:
-            self.msg = "YOU MUST PLAY THE MARKED CARD WITH 1-2 OTHERS"
+        ok, why = b.can_play(sel)
+        if not ok:
+            self.msg = why
             return
-        name, mult, dmg = combo_damage(sel, self.dagger)
-        self.dagger = False
-        self.last_play = name
         AUDIO.play("confirm")
-        AUDIO.play("boss_hit", delay=0.08)
         for c in sel:
-            c.hidden = False
-            self.hand.remove(c)
-            self.discard_pile.append(c)
             self.send_flying(c, vx=random.uniform(-40, 40))
-        self.forced = None
-        self.boss_hp -= dmg
-        self.boss_flash = 0.35
-        self.add_float("-%d" % dmg, 780, 118, WHITE, big=True)
-        self.msg = "%s x%g  =  %d DAMAGE" % (name, mult, dmg)
-        self.shake = max(self.shake, 0.18 + min(dmg, 80) / 400)
-        if mult >= 2:
-            self.coins += 1
-            self.add_float("+1 COIN", 245, 600, GOLD)
+        b.play(sel)
+        self.process_events()
+        self.sync_hand()
+        self._after_action()
 
-        if self.boss_hp <= 0:
-            self.boss_hp = 0
-            self.win_battle()
-            return
-
-        self.turn += 1
-        self.boss_turn()
-        if self.state == "battle":
-            self.draw_up()
-            self.begin_turn()
-            self.sloth_check()
-        if self.state == "battle":
+    def _after_action(self):
+        b = self.battle
+        if b.result == "won":
+            self.lock = 99.0
+            self.schedule(1.1, self.finish_battle)
+        elif b.result == "lost":
+            self.lock = 99.0
+            self.schedule(1.2, self.lose_run)
+        else:
             self.lock = 0.55
 
-    def sloth_check(self):
-        """Sloth: 15% chance your turn is skipped and the boss attacks again."""
-        if self.boss["key"] != "sloth":
-            return
-        if not self.last_skip and random.random() < 0.15:
-            self.last_skip = True
-            self.add_float("ZZZ", 640, 150, self.boss["color"], big=True)
-            self.msg = "SLOTH PUTS YOU TO SLEEP - YOUR TURN IS SKIPPED"
-            self.boss_turn()
-            if self.state == "battle":
-                self.lock = 1.0
-        else:
-            self.last_skip = False
-
-    def boss_turn(self):
-        key = self.boss["key"]
-        if key == "greed" and self.coins > 0:
-            stolen = min(2, self.coins)
-            self.coins -= stolen
-            self.add_float("-%d COINS" % stolen, 245, 600, GOLD)
-
-        atk = self.attack_value()
-        if self.charm:
-            self.charm = False
-            self.msg += "   |   THE LANTERN SPARES YOU"
-            return
-        if self.reflect:
-            self.reflect = False
-            back = max(1, int(atk * 0.25))
-            self.boss_hp -= back
-            self.boss_flash = 0.35
-            AUDIO.play("boss_hit")
-            self.add_float("REFLECTED -%d" % back, 740, 118, (150, 200, 235), big=True)
-            self.msg += "   |   MIRROR BLOCKS %d AND REFLECTS %d" % (atk, back)
-            if self.boss_hp <= 0:
-                self.boss_hp = 0
-                self.win_battle()
-            return
-        self.hp -= atk
-        self.hurt_flash = 0.45
-        AUDIO.play("hurt", delay=0.3)
-        self.shake = max(self.shake, 0.4)
-        self.add_float("-%d HP" % atk, 200, 560, RED, big=True)
-        self.msg += "   |   %s HITS YOU FOR %d" % (self.boss["name"], atk)
-        if self.hp <= 0:
-            self.hp = 0
-            self.state = "gameover"
-
     def discard_selected(self):
-        if self.state != "battle" or self.lock > 0:
+        b = self.battle
+        if self.state != "battle" or self.lock > 0 or b.result:
             return
-        if self.discards <= 0:
-            self.msg = "NO DISCARDS LEFT"
-            return
-        sel = [c for c in self.selected() if c is not self.forced]
+        sel = [c for c in self.selected() if c.id != b.forced_id]
         if not sel:
             self.msg = "SELECT CARDS TO DISCARD"
             return
-        self.discards -= 1
-        AUDIO.play("select")
+        if b.discards_left <= 0:
+            self.msg = "NO DISCARDS LEFT"
+            return
         for c in sel:
-            self.hand.remove(c)
-            self.discard_pile.append(c)
             self.send_flying(c, vy=200)
-        self.draw_up()
-        self.msg = "DISCARDED %d CARD(S)" % len(sel)
+        b.discard(sel)
+        self.process_events()
+        self.sync_hand()
 
     def use_item(self, slot):
-        if self.state != "battle" or self.lock > 0 or slot >= len(self.items):
+        b = self.battle
+        if self.state != "battle" or self.lock > 0 or b.result:
             return
-        item = self.items.pop(slot)
-        AUDIO.play("drink" if item == "chalice" else ("boss_hit" if item == "rose" else "confirm"))
-        if item == "chalice":
-            healed = min(10, self.max_hp - self.hp)
-            self.hp += healed
-            self.add_float("+%d HP" % healed, 200, 560, GREEN, big=True)
-            self.msg = "THE GOLDEN CHALICE RESTORES %d HP" % healed
-        elif item == "dagger":
-            self.dagger = True
-            self.msg = "DAGGER READY: NEXT PLAY DEALS 1.25X DAMAGE"
-        elif item == "mirror":
-            self.reflect = True
-            self.msg = "MIRROR UP: THE NEXT ATTACK IS REFLECTED"
-        elif item == "lantern":
-            self.charm = True
-            self.msg = "LANTERN LIT: THE BOSS SKIPS ITS NEXT ATTACK"
-        elif item == "rose":
-            self.boss_hp -= 10
-            self.boss_flash = 0.35
-            self.add_float("-10", 780, 118, (225, 75, 130), big=True)
-            self.msg = "THE ROSE PRICKS THE BOSS FOR 10"
-            if self.boss_hp <= 0:
-                self.boss_hp = 0
-                self.win_battle()
-        elif item == "bag":
-            self.coins += 4
-            self.add_float("+4 COINS", 245, 600, GOLD)
-            self.msg = "THE BAG HOLDS 4 COINS"
+        if item_system.use(b, slot):
+            self.process_events()
+            self._after_action()
 
-    def win_battle(self):
-        AUDIO.play("victory", delay=0.3)
-        reward = 4 + self.boss_i
-        self.coins += reward
-        for c in self.hand:
-            c.selected = False
-        if self.boss_i == len(BOSSES) - 1:
+    def finish_battle(self):
+        name = self.boss["name"]
+        node = "chapter_%d_shop" % (self.run.boss_index + 1)
+        coins, healed = self.run.complete_boss()
+        if self.run.victory:
+            self.summary = dict(self.run.stats)
             self.state = "victory"
             return
-        healed = min(15, self.max_hp - self.hp)
-        self.hp += healed
-        self.shop_msg = "%s FALLS.  +%d COINS   +%d HP" % (self.boss["name"], reward, healed)
-        self.offers = [[k, False] for k in random.sample(list(ITEMS), 3)]
+        self.shop = Shop.enter(self.run, node)
+        self.shop_msg = "%s FALLS.  +%d COINS   +%d HP" % (name, coins, healed)
         self.state = "shop"
 
+    def lose_run(self):
+        self.summary = dict(self.run.stats)
+        self.state = "gameover"
+
     def buy(self, idx):
-        if self.state != "shop" or idx >= len(self.offers):
+        if self.state != "shop" or not self.shop:
             return
-        key, sold = self.offers[idx]
-        item = ITEMS[key]
-        if sold:
-            return
-        if len(self.items) >= MAX_ITEMS:
-            self.shop_msg = "YOUR ITEM SLOTS ARE FULL"
-        elif self.coins < item["price"]:
+        code = self.shop.buy(self.run, idx)
+        offer = self.shop.offers[idx] if 0 <= idx < len(self.shop.offers) else None
+        if code == "ok":
+            AUDIO.play("drink" if offer.kind == "healing" else "confirm")
+            self.shop_msg = "BOUGHT %s" % offer.info["name"]
+        elif code == "no_coins":
             self.shop_msg = "NOT ENOUGH COINS"
-        else:
-            self.coins -= item["price"]
-            AUDIO.play("confirm")
-            self.items.append(key)
-            self.offers[idx][1] = True
-            self.shop_msg = "BOUGHT %s" % item["name"]
+        elif code == "slots_full":
+            self.shop_msg = "YOUR ITEM SLOTS ARE FULL"
 
     def next_boss(self):
         AUDIO.play("confirm")
         self.state = "battle"
-        self.start_battle(self.boss_i + 1)
+        self.start_battle()
 
-    # -- per-frame update ------------------------------------------------------
+    # ------------------------------------------------------------------ per-frame update
     def update(self, dt, mouse):
         self.time += dt
         AUDIO.update(dt)
@@ -820,18 +743,25 @@ class Game:
             self.fade_alpha = max(0.0, self.fade_alpha - dt / self.fade_in_t * 255.0)
             if self.fade_alpha <= 0.0:
                 self.fade_state = None
-        self.lock = max(0.0, self.lock - dt)
+        for t in self.timers[:]:
+            t[0] -= dt
+            if t[0] <= 0:
+                self.timers.remove(t)
+                t[1]()
+
+        b = self.battle
+        self.lock = max(0.0, self.lock - dt) if self.lock < 90 else self.lock
         self.shake = max(0.0, self.shake - dt)
-        self.shown_boss_hp += (self.boss_hp - self.shown_boss_hp) * min(1.0, dt * 3.0)
-        self.shown_hp += (self.hp - self.shown_hp) * min(1.0, dt * 6.0)
         self.boss_flash = max(0.0, self.boss_flash - dt)
         self.hurt_flash = max(0.0, self.hurt_flash - dt)
+        self.shown_boss_hp += (b.boss_hp - self.shown_boss_hp) * min(1.0, dt * 3.0)
+        self.shown_hp += (self.run.hp - self.shown_hp) * min(1.0, dt * 6.0)
         self.embers.update(dt)
 
-        n = len(self.hand)
+        n = len(b.hand)
         total = n * CARD_W + max(0, n - 1) * CARD_GAP
         x0 = HAND_CENTER_X - total / 2
-        for i, c in enumerate(self.hand):
+        for i, c in enumerate(b.hand):
             tx = x0 + i * (CARD_W + CARD_GAP)
             ty = HAND_Y
             if c.selected:
@@ -857,7 +787,7 @@ class Game:
 
 
 # ----------------------------------------------------------------------------
-# Drawing
+# UI constants
 # ----------------------------------------------------------------------------
 PLAY_BTN = pygame.Rect(790, 345, 208, 60)
 DISCARD_BTN = pygame.Rect(790, 415, 208, 60)
@@ -871,12 +801,6 @@ ACCENT = (150, 112, 70)        # tarnished gold used for frames
 FRAME_FILL = (26, 22, 34)
 PINK = (225, 75, 130)
 TEXT_SOFT = (205, 200, 214)
-
-COMBO_ROWS = [("NO COMBO", "X1"), ("SUITED", "X1.5"), ("PAIR", "X2"), ("FLUSH", "X2"),
-              ("STRAIGHT", "X2.5"), ("TRIPS", "X3"), ("STR. FLUSH", "X4")]
-COMBO_KEY = {"SINGLE": "NO COMBO", "DUO": "NO COMBO", "SCATTER": "NO COMBO",
-             "SUITED": "SUITED", "PAIR": "PAIR", "FLUSH": "FLUSH", "STRAIGHT": "STRAIGHT",
-             "THREE OF A KIND": "TRIPS", "STRAIGHT FLUSH": "STR. FLUSH"}
 
 
 def now():
@@ -907,126 +831,11 @@ def draw_button(rect, label, enabled, mouse, color=RED):
               rect.centerx, rect.centery, center=True)
 
 
-def draw_card(card, x=None, y=None, alpha=255, forced=False):
-    cx = card.x if x is None else x
-    cy = card.y if y is None else y
-    t = now()
-    if card.selected:
-        cy += math.sin(t * 3.0 + card.phase) * 1.6      # gentle float when selected
-    lift = max(0.0, HAND_Y - cy)
-    hover = card.hover
-
-    # glow: pink for the marked card, gold when selected, pale violet on hover
-    glow_col, glow_i = None, 0.0
-    if forced:
-        glow_col, glow_i = PINK, 0.8 + 0.2 * math.sin(t * 5.0)
-    elif card.selected:
-        glow_col, glow_i = GOLD, 0.75 + 0.25 * math.sin(t * 4.0 + card.phase)
-    elif hover > 0.02:
-        glow_col, glow_i = (190, 175, 235), 0.65 * hover
-    if glow_col is not None and alpha >= 255:
-        gui.draw_rect_glow(canvas, (int(cx), int(cy), CARD_W, CARD_H), glow_col, glow_i,
-                           spread=15, radius=8)
-
-    # shadow grows and moves away as the card lifts
-    shade = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
-    pygame.draw.rect(shade, (0, 0, 0, max(40, 95 - int(lift))), shade.get_rect(), border_radius=8)
-    canvas.blit(shade, (int(cx) + 4 + int(lift * 0.12), int(cy) + 6 + int(lift * 0.5)))
-
-    img = card.image
-    if alpha < 255 or hover > 0.02:
-        img = img.copy()
-        if alpha < 255:
-            img.set_alpha(alpha)
-        if hover > 0.02:
-            v = int(28 * hover)
-            img.fill((v, v, v), special_flags=pygame.BLEND_RGB_ADD)
-    canvas.blit(img, (int(cx), int(cy)))
-
-    frame = pygame.Rect(int(cx) - 3, int(cy) - 3, CARD_W + 6, CARD_H + 6)
-    if forced:
-        pygame.draw.rect(canvas, PINK, frame, 3, border_radius=8)
-    elif card.selected:
-        pygame.draw.rect(canvas, GOLD, frame, 3, border_radius=8)
-    elif hover > 0.3:
-        pygame.draw.rect(canvas, (190, 175, 235), frame, 2, border_radius=8)
-
-
-def draw_status_panel(g, rect):
-    gui.draw_gothic_panel(canvas, rect, ACCENT, fill=FRAME_FILL, notch=10)
-    px = rect.x + 16
-    pr = rect.right - 16
-    draw_text("STATUS", F_SMALL, GOLD, rect.centerx, rect.y + 17, center=True)
-    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 31, ACCENT)
-
-    y = rect.y + 40
-    draw_text("TURN", F_SMALL, GRAY, px, y)
-    draw_text(str(g.turn + 1), F_SMALL, WHITE, pr, y, right=True)
-
-    y += 21
-    draw_text("DISCARDS", F_SMALL, GRAY, px, y)
-    if g.boss["key"] == "pride":
-        draw_text("LOCKED", F_SMALL, RED, pr, y, right=True)
-    else:
-        for i in range(DISCARDS_PER_FIGHT):
-            col = GOLD if i < g.discards else (60, 54, 72)
-            gui.draw_diamond(canvas, (pr - 6 - i * 20, y + 9), 6, col, gui.INK)
-
-    y += 21
-    draw_text("DECK %d" % len(g.deck), F_SMALL, GRAY, px, y)
-    draw_text("PILE %d" % len(g.discard_pile), F_SMALL, GRAY, pr, y, right=True)
-
-    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 104, ACCENT)
-    draw_text("EFFECTS", F_SMALL, GOLD, rect.centerx, rect.y + 117, center=True)
-
-    effects = []
-    if g.charm:
-        effects.append(("lantern", "LANTERN LIT", (255, 215, 130)))
-    if g.reflect:
-        effects.append(("mirror", "MIRROR UP", (150, 200, 235)))
-    if g.dagger:
-        effects.append(("dagger", "DAGGER X1.25", (220, 226, 240)))
-    if g.forced is not None:
-        effects.append((None, "MARKED CARD", PINK))
-    if not effects:
-        draw_text("NONE", F_SMALL, (95, 90, 108), rect.centerx, rect.y + 150, center=True)
-    for i, (icon_key, text, col) in enumerate(effects[:4]):
-        ey = rect.y + 132 + i * 20
-        if icon_key:
-            ic = item_icon(icon_key, 18)
-            canvas.blit(ic, ic.get_rect(center=(px + 9, ey + 9)))
-        else:
-            gui.draw_diamond(canvas, (px + 9, ey + 9), 6, PINK, gui.INK)
-        draw_text(text, F_SMALL, col, px + 26, ey)
-
-
-def draw_combo_panel(g, rect, sel):
-    gui.draw_gothic_panel(canvas, rect, ACCENT, fill=FRAME_FILL, notch=10)
-    px = rect.x + 16
-    pr = rect.right - 16
-    draw_text("COMBOS", F_SMALL, GOLD, rect.centerx, rect.y + 17, center=True)
-    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 31, ACCENT)
-
-    active = None
-    if sel:
-        active = COMBO_KEY.get(combo(sel)[0])
-    for i, (name, mult) in enumerate(COMBO_ROWS):
-        ry = rect.y + 40 + i * 22
-        on = name == active
-        if on:
-            glow = pygame.Surface((rect.w - 24, 20), pygame.SRCALPHA)
-            glow.fill(GOLD + (60,))
-            canvas.blit(glow, (rect.x + 12, ry - 2))
-            pygame.draw.rect(canvas, GOLD, (rect.x + 12, ry - 2, rect.w - 24, 20), 1)
-        draw_text(name, F_SMALL, WHITE if on else GRAY, px, ry)
-        draw_text(mult, F_SMALL, GOLD if on else (120, 114, 134), pr, ry, right=True)
-
-
 def draw_effect_overlays(g):
     """Edge vignette, low-HP pulse and hit flashes."""
     gui.draw_vignette(canvas, 0.9)
-    frac = g.hp / g.max_hp
-    if frac <= 0.3 and g.hp > 0:
+    frac = g.run.hp / g.run.max_hp
+    if frac <= 0.3 and g.run.hp > 0:
         pulse = 0.5 + 0.5 * math.sin(now() * 4.0)
         gui.draw_vignette(canvas, 0.2 + 0.3 * pulse * (1 - frac / 0.3), tint=(150, 10, 25))
     if g.hurt_flash > 0:
@@ -1035,10 +844,251 @@ def draw_effect_overlays(g):
         canvas.blit(flash, (0, 0))
 
 
+# ----------------------------------------------------------------------------
+# Small drawing helpers: intent icons, status chips, tooltips
+# ----------------------------------------------------------------------------
+def draw_intent_icon(kind, c, s, color):
+    cx, cy = c
+    h = s // 2
+    if kind == "attack":
+        gui.draw_crossed_swords(canvas, c, h - 2, color)
+    elif kind == "heavy":
+        gui.draw_glow(canvas, c, s, color, 0.5)
+        gui.draw_crossed_swords(canvas, c, h, color)
+        pygame.draw.polygon(canvas, gui.INK, [(cx - 3, cy - h - 4), (cx + 3, cy - h - 4), (cx + 1, cy - h + 3), (cx - 1, cy - h + 3)])
+    elif kind == "charge":
+        pts = [(cx + 3, cy - h), (cx - 6, cy + 1), (cx - 1, cy + 1), (cx - 4, cy + h), (cx + 7, cy - 3), (cx + 2, cy - 3)]
+        pygame.draw.polygon(canvas, (255, 214, 80), pts)
+        pygame.draw.polygon(canvas, gui.INK, pts, 2)
+    elif kind == "defend":
+        pts = [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy), (cx, cy + h + 2), (cx - h, cy)]
+        pygame.draw.polygon(canvas, BLUE, pts)
+        pygame.draw.polygon(canvas, gui.INK, pts, 2)
+        pygame.draw.line(canvas, (200, 225, 255), (cx - h + 3, cy - h + 3), (cx - h + 3, cy - 2), 2)
+    elif kind == "special":
+        gui.draw_diamond(canvas, c, h + 1, (170, 110, 220), gui.INK)
+        pygame.draw.circle(canvas, WHITE, c, 3)
+    elif kind == "disrupt":
+        pygame.draw.ellipse(canvas, gui.INK, (cx - h - 2, cy - h // 2 - 2, s + 4, h + 4))
+        pygame.draw.ellipse(canvas, (240, 220, 235), (cx - h, cy - h // 2, s, h))
+        pygame.draw.circle(canvas, (225, 75, 130), c, h // 2)
+        pygame.draw.circle(canvas, gui.INK, c, 2)
+    elif kind == "recover":
+        pygame.draw.circle(canvas, GREEN, (cx - h // 2, cy - 2), h // 2 + 2)
+        pygame.draw.circle(canvas, GREEN, (cx + h // 2, cy - 2), h // 2 + 2)
+        pygame.draw.polygon(canvas, GREEN, [(cx - h, cy), (cx + h, cy), (cx, cy + h + 2)])
+    else:
+        gui.draw_diamond(canvas, c, h, color, gui.INK)
+
+
+def draw_status_chip(g, x, y, name, stacks, turns, mouse, size=22):
+    d = STATUS_DEFS[name]
+    col = tuple(d["color"])
+    r = pygame.Rect(x, y, size, size)
+    pygame.draw.rect(canvas, gui.INK, r.inflate(4, 4), border_radius=5)
+    pygame.draw.rect(canvas, gui.darken(col, 0.55), r, border_radius=4)
+    pygame.draw.rect(canvas, col, r, 2, border_radius=4)
+    draw_text(d["letter"], F_SMALL, WHITE, r.centerx, r.centery - 1, center=True, shadow=False)
+    if stacks > 1:
+        draw_text(str(stacks), F_SMALL, WHITE, r.right + 1, r.bottom - 12, right=True)
+    g.tips.append((r, d["name"], "%s  STACKS %d  TURNS %d" % (d["desc"], stacks, turns)))
+    return r
+
+
+def draw_tooltips(g, mouse):
+    for rect, title, text in g.tips:
+        if rect.collidepoint(mouse):
+            lines = wrap(text, F_SMALL, 300)
+            width = max([F_SMALL.size(title)[0]] + [F_SMALL.size(l)[0] for l in lines]) + 24
+            box = pygame.Rect(0, 0, width, 22 + 20 * len(lines) + 14)
+            box.midbottom = (rect.centerx, rect.y - 8)
+            if box.top < 4:
+                box.midtop = (rect.centerx, rect.bottom + 8)
+            box.clamp_ip(canvas.get_rect())
+            gui.draw_gothic_panel(canvas, box, GOLD, fill=(14, 10, 20), notch=4, ornaments=False, alpha=250)
+            draw_text(title, F_SMALL, GOLD, box.x + 12, box.y + 9)
+            for i, l in enumerate(lines):
+                draw_text(l, F_SMALL, TEXT_SOFT, box.x + 12, box.y + 31 + i * 20)
+            break
+
+
+# ----------------------------------------------------------------------------
+# Cards
+# ----------------------------------------------------------------------------
+def draw_card(card, x=None, y=None, alpha=255, mark=None):
+    """mark: None, "forced" (must play), "tempt" (Lust's temptation) or "locked" (Greed)."""
+    cx = card.x if x is None else x
+    cy = card.y if y is None else y
+    t = now()
+    if card.selected:
+        cy += math.sin(t * 3.0 + card.phase) * 1.6      # gentle float when selected
+    lift = max(0.0, HAND_Y - cy)
+    hover = card.hover
+
+    glow_col, glow_i = None, 0.0
+    if mark == "forced":
+        glow_col, glow_i = PINK, 0.8 + 0.2 * math.sin(t * 5.0)
+    elif card.selected:
+        glow_col, glow_i = GOLD, 0.75 + 0.25 * math.sin(t * 4.0 + card.phase)
+    elif mark == "tempt":
+        glow_col, glow_i = PINK, 0.5 + 0.25 * math.sin(t * 3.0 + card.phase)
+    elif hover > 0.02 and mark != "locked":
+        glow_col, glow_i = (190, 175, 235), 0.65 * hover
+    if glow_col is not None and alpha >= 255:
+        gui.draw_rect_glow(canvas, (int(cx), int(cy), CARD_W, CARD_H), glow_col, glow_i,
+                           spread=15, radius=8)
+
+    shade = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
+    pygame.draw.rect(shade, (0, 0, 0, max(40, 95 - int(lift))), shade.get_rect(), border_radius=8)
+    canvas.blit(shade, (int(cx) + 4 + int(lift * 0.12), int(cy) + 6 + int(lift * 0.5)))
+
+    img = card_image(card)
+    if alpha < 255 or hover > 0.02:
+        img = img.copy()
+        if alpha < 255:
+            img.set_alpha(alpha)
+        if hover > 0.02 and mark != "locked":
+            v = int(28 * hover)
+            img.fill((v, v, v), special_flags=pygame.BLEND_RGB_ADD)
+    canvas.blit(img, (int(cx), int(cy)))
+
+    frame = pygame.Rect(int(cx) - 3, int(cy) - 3, CARD_W + 6, CARD_H + 6)
+    if mark == "forced":
+        pygame.draw.rect(canvas, PINK, frame, 3, border_radius=8)
+    elif card.selected:
+        pygame.draw.rect(canvas, GOLD, frame, 3, border_radius=8)
+    elif mark == "tempt":
+        pygame.draw.rect(canvas, PINK, frame, 2, border_radius=8)
+    elif hover > 0.3 and mark != "locked":
+        pygame.draw.rect(canvas, (190, 175, 235), frame, 2, border_radius=8)
+
+    if mark == "locked":
+        veil = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
+        pygame.draw.rect(veil, (8, 6, 14, 170), veil.get_rect(), border_radius=6)
+        canvas.blit(veil, (int(cx), int(cy)))
+        lx, ly = int(cx) + CARD_W // 2, int(cy) + CARD_H // 2
+        pygame.draw.arc(canvas, GOLD, (lx - 9, ly - 22, 18, 20), 0, math.pi, 3)
+        pygame.draw.rect(canvas, GOLD, (lx - 12, ly - 8, 24, 18), border_radius=3)
+        pygame.draw.circle(canvas, gui.INK, (lx, ly + 1), 3)
+        draw_text("LOCKED", F_SMALL, GOLD, lx, ly + 28, center=True)
+    elif mark in ("tempt", "forced"):
+        label = "+40% BLEED" if mark == "tempt" else "MUST PLAY"
+        draw_text(label, F_SMALL, PINK, int(cx) + CARD_W // 2, int(cy) - 12, center=True)
+
+
+def hand_mark(g, card):
+    b = g.battle
+    if card.id in b.locked_ids:
+        return "locked"
+    if card.id == b.forced_id:
+        return "forced"
+    if card.id in b.tempting_ids:
+        return "tempt"
+    return None
+
+
+# ----------------------------------------------------------------------------
+# Side panels
+# ----------------------------------------------------------------------------
+def draw_status_panel(g, rect, mouse):
+    b = g.battle
+    gui.draw_gothic_panel(canvas, rect, ACCENT, fill=FRAME_FILL, notch=10)
+    px = rect.x + 16
+    pr = rect.right - 16
+    draw_text("STATUS", F_SMALL, GOLD, rect.centerx, rect.y + 17, center=True)
+    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 31, ACCENT)
+
+    y = rect.y + 40
+    draw_text("TURN", F_SMALL, GRAY, px, y)
+    draw_text(str(b.turn + 1), F_SMALL, WHITE, pr, y, right=True)
+    y += 20
+    draw_text("DISCARDS", F_SMALL, GRAY, px, y)
+    for i in range(DISCARDS_PER_FIGHT):
+        col = GOLD if i < b.discards_left else (60, 54, 72)
+        gui.draw_diamond(canvas, (pr - 6 - i * 20, y + 9), 6, col, gui.INK)
+    y += 20
+    draw_text("DECK %d" % len(b.draw_pile), F_SMALL, GRAY, px, y)
+    draw_text("PILE %d" % len(b.discard_pile), F_SMALL, GRAY, pr, y, right=True)
+
+    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 98, ACCENT)
+    draw_text("EFFECTS", F_SMALL, GOLD, rect.centerx, rect.y + 111, center=True)
+
+    rows = []
+    if b.shield > 0:
+        rows.append(("S", BLUE, "SHIELD %d" % b.shield, "SHIELD", "ABSORBS DAMAGE THIS ROUND. IT DOES NOT CARRY OVER."))
+    for name, stacks, turns in b.pl.items():
+        d = STATUS_DEFS[name]
+        txt = d["name"] + (" X%d" % stacks if stacks > 1 else "")
+        rows.append((d["letter"], tuple(d["color"]), txt, d["name"], d["desc"] + "  TURNS LEFT: %d" % turns))
+    if b.locked_ids:
+        rows.append(("K", GOLD, "LOCKED %d" % len(b.locked_ids), "LOCKED CARDS", "LOCKED CARDS CANNOT BE PLAYED THIS TURN. YOU CAN STILL DISCARD THEM."))
+    if not rows:
+        draw_text("NONE", F_SMALL, (95, 90, 108), rect.centerx, rect.y + 150, center=True)
+    for i, (letter, col, txt, title, desc) in enumerate(rows[:4]):
+        ey = rect.y + 128 + i * 19
+        chip = pygame.Rect(px, ey, 16, 16)
+        pygame.draw.rect(canvas, gui.darken(col, 0.5), chip, border_radius=3)
+        pygame.draw.rect(canvas, col, chip, 2, border_radius=3)
+        draw_text(letter, F_SMALL, WHITE, chip.centerx, chip.centery - 1, center=True, shadow=False)
+        draw_text(txt, F_SMALL, col, px + 24, ey - 1)
+        g.tips.append((pygame.Rect(px, ey - 2, rect.w - 32, 19), title, desc))
+
+
+def draw_combo_panel(g, rect, sel):
+    b = g.battle
+    gui.draw_gothic_panel(canvas, rect, ACCENT, fill=FRAME_FILL, notch=10)
+    px = rect.x + 16
+    pr = rect.right - 16
+    draw_text("COMBOS", F_SMALL, GOLD, rect.centerx, rect.y + 15, center=True)
+    gui.draw_divider(canvas, rect.x + 14, rect.right - 14, rect.y + 28, ACCENT)
+    active = b.preview(sel)[0].key if sel else None
+    for i, (key, name, tier, mult) in enumerate(combo_table()):
+        ry = rect.y + 35 + i * 18
+        on = key == active
+        if on:
+            glow = pygame.Surface((rect.w - 24, 17), pygame.SRCALPHA)
+            glow.fill(GOLD + (60,))
+            canvas.blit(glow, (rect.x + 12, ry - 1))
+            pygame.draw.rect(canvas, GOLD, (rect.x + 12, ry - 1, rect.w - 24, 17), 1)
+        draw_text(name, F_SMALL, WHITE if on else GRAY, px, ry - 1)
+        draw_text("X%g" % mult, F_SMALL, GOLD if on else (120, 114, 134), pr, ry - 1, right=True)
+
+
+# ----------------------------------------------------------------------------
+# Battle screen
+# ----------------------------------------------------------------------------
+def preview_text(g, sel):
+    b = g.battle
+    if not sel:
+        return "SELECT UP TO %d CARDS" % BAL["max_play"], GRAY
+    if b.forced_id and b.forced_id not in {c.id for c in sel}:
+        return "YOU MUST PLAY THE MARKED CARD", PINK
+    res, dmg = b.preview(sel)
+    txt = "%s  X%g  =  %d DAMAGE" % (res.name, res.mult, dmg)
+    if b.armor and not res.pierce:
+        txt += "  (ARMOR %d)" % b.armor
+    extras = []
+    if res.total_shield:
+        extras.append("+%d SHIELD" % res.total_shield)
+    if res.total_heal:
+        extras.append("+%d HP" % res.total_heal)
+    if res.pierce:
+        extras.append("PIERCES")
+    if res.suit_coins and b.diamond_coins < BAL["suits"]["diamond_coin_cap"]:
+        extras.append("+1 COIN")
+    if b.dagger_mult > 1:
+        extras.append("WHETSTONE")
+    if extras:
+        txt += "   " + "  ".join(extras)
+    return txt, (GOLD if res.tier >= 3 else WHITE)
+
+
 def draw_battle(g, mouse):
+    b = g.battle
     boss = g.boss
-    col = boss["color"]
+    col = boss_color(boss)
     t = g.time
+    g.tips = []
     draw_background(boss["bg"], t)
     g.embers.draw(canvas, col)
     draw_effect_overlays(g)
@@ -1047,20 +1097,17 @@ def draw_battle(g, mouse):
     draw_text("SEVENFOLD", F_BIG, GOLD, WIDTH // 2, 28, center=True)
     gui.draw_divider(canvas, 250, 430, 30, ACCENT)
     gui.draw_divider(canvas, 670, 850, 30, ACCENT)
-    draw_text("THE HOUSE OF SINS  -  SIN %d OF 7" % (g.boss_i + 1), F_SMALL, GRAY,
+    draw_text("THE HOUSE OF SINS  -  SIN %d OF 7" % (g.run.boss_index + 1), F_SMALL, GRAY,
               WIDTH // 2, 60, center=True)
 
     sel = g.selected()
-
-    # ---- side panels
-    draw_status_panel(g, pygame.Rect(34, 76, 196, 206))
+    draw_status_panel(g, pygame.Rect(34, 76, 196, 206), mouse)
     draw_combo_panel(g, pygame.Rect(870, 76, 196, 206), sel)
 
     # ---- boss panel
     panel = pygame.Rect(240, 76, 620, 206)
     gui.draw_gothic_panel(canvas, panel, col, fill=FRAME_FILL, notch=12,
                           glow=0.25 + 0.1 * math.sin(t * 2.0))
-
     arch = pygame.Rect(258, 92, 144, 176)
     gui.draw_glow(canvas, arch.center, 96, col, 0.55 + 0.15 * math.sin(t * 2.0))
     gui.draw_arch(canvas, arch, col, fill=(14, 10, 20), width=3)
@@ -1076,88 +1123,86 @@ def draw_battle(g, mouse):
     canvas.blit(icon, icon.get_rect(center=(arch.centerx + sx, arch.centery + 10 + bob + sy)))
 
     x0, x1 = 424, 842
-    draw_text(boss["name"], F_BIG, col, x0, 88)
-    for i in range(len(BOSSES)):                      # stage pips
-        px, py = x1 - 6 - (len(BOSSES) - 1 - i) * 19, 104
-        if i < g.boss_i:
-            gui.draw_diamond(canvas, (px, py), 6, GOLD, gui.INK)
-        elif i == g.boss_i:
-            gui.draw_glow(canvas, (px, py), 16, col, 0.8)
-            gui.draw_diamond(canvas, (px, py), 7, col, WHITE)
-        else:
-            gui.draw_diamond(canvas, (px, py), 6, (40, 35, 52), (90, 84, 106))
+    draw_text(boss["name"], F_BIG, col, x0, 84)
+    draw_text(b.phase_def["name"], F_SMALL, TEXT_SOFT, x1, 90, right=True)
+    draw_text("PHASE %d/%d" % (b.phase + 1, len(boss["phases"])), F_SMALL, GRAY, x1, 108, right=True)
 
-    bar = pygame.Rect(x0, 130, x1 - x0, 26)
-    gui.draw_gothic_bar(canvas, bar, g.boss_hp / boss["hp"], col,
-                        ghost=g.shown_boss_hp / boss["hp"], ticks=4, flash=g.boss_flash)
-    draw_text("BOSS HP: %d / %d" % (g.boss_hp, boss["hp"]), F_SMALL, WHITE,
+    bar = pygame.Rect(x0, 128, x1 - x0, 24)
+    gui.draw_gothic_bar(canvas, bar, b.boss_hp / b.boss_max, col,
+                        ghost=g.shown_boss_hp / b.boss_max, ticks=4, flash=g.boss_flash)
+    draw_text("BOSS HP: %d / %d" % (b.boss_hp, b.boss_max), F_SMALL, WHITE,
               bar.centerx, bar.centery, center=True)
 
-    ab_name, _, ab_desc = boss["ability"].partition(":")
-    draw_text(ab_name.strip(), F_SMALL, col, x0, 168)
-    for i, line in enumerate(wrap(ab_desc.strip(), F_SMALL, x1 - x0)[:2]):
-        draw_text(line, F_SMALL, TEXT_SOFT, x0, 188 + i * 20)
+    # armor + statuses row
+    cx = x0
+    if b.armor > 0:
+        pts = [(cx, 160), (cx + 20, 160), (cx + 20, 171), (cx + 10, 182), (cx, 171)]
+        pygame.draw.polygon(canvas, BLUE, pts)
+        pygame.draw.polygon(canvas, gui.INK, pts, 2)
+        draw_text("ARMOR %d" % b.armor, F_SMALL, BLUE, cx + 28, 162)
+        g.tips.append((pygame.Rect(cx, 158, 110, 26), "ARMOR", "ABSORBS YOUR DAMAGE. STRAIGHTS PIERCE IT. IT EXPIRES WHEN THE BOSS ACTS."))
+        cx += 118
+    for name, stacks, turns in b.bs.items():
+        draw_status_chip(g, cx, 160, name, stacks, turns, mouse)
+        cx += 30
 
-    gui.draw_divider(canvas, x0, x1, 232, ACCENT)
-    gui.draw_crossed_swords(canvas, (x0 + 9, 255), 7, (235, 95, 105))
-    draw_text(g.attack_text(), F_SMALL, (235, 95, 105), x0 + 28, 246)
+    # intent
+    d = b.describe_intent()
+    icon_col = (235, 95, 105) if d["kind"] in ("attack", "heavy") else TEXT_SOFT
+    draw_intent_icon(d["kind"], (x0 + 16, 204), 26, icon_col)
+    draw_text("NEXT:  " + d["text"], F_MED, icon_col, x0 + 40, 190)
+    kind_name, kind_desc = INTENT_HELP[d["kind"]]
+    g.tips.append((pygame.Rect(x0, 186, x1 - x0, 32), kind_name, kind_desc))
+    if d["counter"]:
+        draw_text(d["counter"], F_SMALL, GOLD, x0, 220)
+    elif d["extra"]:
+        draw_text(d["extra"], F_SMALL, (150, 215, 160), x0, 220)
+    for i, line in enumerate(wrap(boss["ability"], F_SMALL, x1 - x0)[:2]):
+        draw_text(line, F_SMALL, GRAY, x0, 242 + i * 18)
 
     # ---- hand zone
     zone = pygame.Surface((770, 160), pygame.SRCALPHA)
     pygame.draw.rect(zone, (8, 6, 14, 110), zone.get_rect(), border_radius=14)
     canvas.blit(zone, (30, 336))
 
-    if sel:
-        name, mult, dmg = combo_damage(sel, g.dagger)
-        preview = "%s  X%g  =  %d DAMAGE" % (name, mult, dmg)
-        pcol = GOLD if mult >= 2 else WHITE
-    else:
-        preview = "SELECT UP TO %d CARDS" % g.max_sel
-        pcol = GRAY
-    if g.forced is not None and len(sel) < 2:
-        preview = "MARKED CARD + 1-2 OTHERS"
-        pcol = PINK
-    if g.dagger:
-        preview += "   (DAGGER 1.25X)"
-    draw_text(preview, F_SMALL, pcol, HAND_CENTER_X, 298, center=True)
+    ptxt, pcol = preview_text(g, sel)
+    draw_text(ptxt, F_SMALL, pcol, HAND_CENTER_X, 298, center=True)
 
-    # deck pile
-    if g.deck:
+    if b.draw_pile:
         gui.draw_glow(canvas, (DECK_POS[0] + 48, DECK_POS[1] + 66), 74, col, 0.3)
     for k in range(3):
         canvas.blit(CARD_BACK, (DECK_POS[0] + k * 2, DECK_POS[1] - k * 2))
-    draw_text("DECK %d" % len(g.deck), F_SMALL, GRAY, DECK_POS[0] + 46, 495, center=True)
+    draw_text("DECK %d" % len(b.draw_pile), F_SMALL, GRAY, DECK_POS[0] + 46, 495, center=True)
 
-    # cards
-    for c in g.hand:
-        draw_card(c, forced=(c is g.forced))
+    for c in b.hand:
+        draw_card(c, mark=hand_mark(g, c))
     for card, x, y, vx, vy, life in g.flying:
         draw_card(card, x, y, alpha=int(255 * max(0.0, life / 0.7)))
 
-    draw_text("YOUR HAND: %d" % len(g.hand), F_MED, WHITE, HAND_CENTER_X, 503, center=True)
-    lines = wrap(g.msg, F_SMALL, 900)[:2]
-    for i, line in enumerate(lines):
+    draw_text("YOUR HAND: %d" % len(b.hand), F_MED, WHITE, HAND_CENTER_X, 503, center=True)
+    for i, line in enumerate(wrap(g.msg, F_SMALL, 900)[:2]):
         draw_text(line, F_SMALL, TEXT_SOFT, WIDTH // 2, 526 + i * 18, center=True)
 
     # ---- buttons
-    can_play = bool(sel) and g.lock <= 0
+    can_play = bool(sel) and g.lock <= 0 and b.can_play(sel)[0]
     draw_button(PLAY_BTN, "PLAY", can_play, mouse)
-    can_disc = bool(sel) and g.discards > 0 and g.lock <= 0
-    draw_button(DISCARD_BTN, "DISCARD  %d" % g.discards, can_disc, mouse, GRAY)
+    disc_sel = [c for c in sel if c.id != b.forced_id]
+    can_disc = bool(disc_sel) and b.discards_left > 0 and g.lock <= 0
+    draw_button(DISCARD_BTN, "DISCARD  %d" % b.discards_left, can_disc, mouse, GRAY)
     draw_text("SPACE PLAY   D DISCARD", F_SMALL, GRAY, 790, 485)
 
     # ---- player panel
+    run = g.run
     pp = pygame.Rect(50, 560, 1000, 100)
     gui.draw_gothic_panel(canvas, pp, ACCENT, fill=FRAME_FILL, notch=12)
     for dx in (388, 552):
         pygame.draw.line(canvas, (70, 58, 50), (dx, pp.y + 14), (dx, pp.bottom - 14))
         gui.draw_diamond(canvas, (dx, pp.centery), 4, ACCENT, gui.INK)
 
-    draw_text("PLAYER HP: %d / %d" % (g.hp, g.max_hp), F_MED, WHITE, 80, 574)
-    frac_hp = max(0.0, g.shown_hp) / g.max_hp
-    bar_img = health_bar(frac_hp)
+    draw_text("PLAYER HP: %d / %d" % (run.hp, run.max_hp), F_MED, WHITE, 80, 574)
+    bar_img = health_bar(max(0.0, g.shown_hp) / run.max_hp)
     if bar_img is not None:
-        if g.hp / g.max_hp <= 0.25 and g.hp > 0:
+        if run.hp / run.max_hp <= 0.25 and run.hp > 0:
             pulse = 0.5 + 0.5 * math.sin(now() * 5.0)
             gui.draw_glow(canvas, (78 + 116, 604 + 22), 92, RED, 0.25 + 0.35 * pulse)
         if g.hurt_flash > 0:
@@ -1166,20 +1211,25 @@ def draw_battle(g, mouse):
             bar_img.fill((v, 0, 0), special_flags=pygame.BLEND_RGB_ADD)
         canvas.blit(bar_img, (78, 604))
     else:
-        draw_bar(80, 620, 300, 18, g.hp / g.max_hp, RED if g.hp > 12 else (255, 90, 90))
+        draw_bar(80, 620, 300, 18, run.hp / run.max_hp, RED if run.hp > 12 else (255, 90, 90))
+    if b.shield > 0:
+        pts = [(326, 606), (350, 606), (350, 620), (338, 634), (326, 620)]
+        pygame.draw.polygon(canvas, BLUE, pts)
+        pygame.draw.polygon(canvas, gui.INK, pts, 2)
+        draw_text(str(b.shield), F_MED, WHITE, 338, 618, center=True)
+        g.tips.append((pygame.Rect(322, 602, 34, 36), "SHIELD", "ABSORBS DAMAGE THIS ROUND ONLY."))
 
-    # coin icon + label
     pygame.draw.circle(canvas, gui.INK, (410, 586), 11)
     pygame.draw.circle(canvas, GOLD, (410, 586), 9)
     pygame.draw.circle(canvas, (160, 115, 40), (410, 586), 9, 2)
     pygame.draw.line(canvas, (160, 115, 40), (410, 581), (410, 591), 2)
-    draw_text("COINS: %d" % g.coins, F_MED, GOLD, 428, 574)
-    draw_text("X2 COMBO: +1", F_SMALL, (130, 116, 90), 402, 618)
+    draw_text("COINS: %d" % run.coins, F_MED, GOLD, 428, 574)
+    draw_text("DIAMONDS: +1", F_SMALL, (130, 116, 90), 402, 618)
 
-    draw_text("ITEMS: %d / %d" % (len(g.items), MAX_ITEMS), F_MED, WHITE, 560, 574)
+    draw_text("ITEMS: %d / %d" % (len(run.consumables), MAX_ITEMS), F_MED, WHITE, 560, 574)
     for i in range(MAX_ITEMS):
         r = pygame.Rect(560 + i * 160, 612, 148, 36)
-        has = i < len(g.items)
+        has = i < len(run.consumables)
         hot = has and r.collidepoint(mouse)
         if hot:
             gui.draw_rect_glow(canvas, r, GOLD, 0.9, spread=10, radius=4)
@@ -1187,100 +1237,111 @@ def draw_battle(g, mouse):
         pygame.draw.polygon(canvas, PANEL_LIGHT if hot else (16, 12, 22), pts)
         pygame.draw.polygon(canvas, GOLD if has else (60, 55, 70), pts, 2)
         if has:
-            it = ITEMS[g.items[i]]
-            ic = item_icon(g.items[i], 30)
+            key = run.consumables[i]
+            info = item_info(key)
+            ic = item_icon(key, 30)
             canvas.blit(ic, ic.get_rect(center=(r.x + 22, r.centery)))
-            label = it["name"].replace("GOLDEN ", "").replace("BAG OF GOLD", "GOLD BAG")
-            draw_text("%d %s" % (i + 1, label), F_SMALL, WHITE, r.x + 42, r.y + 9)
+            draw_text("%d %s" % (i + 1, info["name"].split()[-1]), F_SMALL, WHITE, r.x + 42, r.y + 9)
+            g.tips.append((r, info["name"], info["desc"]))
         else:
             draw_text("EMPTY", F_SMALL, (80, 75, 90), r.centerx, r.centery, center=True)
 
-    # ---- floating texts
     for text, fx, fy, color, life, big in g.floats:
         font = F_BIG if big else F_SMALL
         img = font.render(text, False, color)
         img.set_alpha(int(255 * min(1.0, life * 2)))
         canvas.blit(img, img.get_rect(center=(int(fx), int(fy))))
 
-    # ---- item tooltip
-    for i in range(len(g.items)):
-        r = pygame.Rect(560 + i * 160, 612, 148, 36)
-        if r.collidepoint(mouse):
-            desc = ITEMS[g.items[i]]["desc"]
-            tip = F_SMALL.render(desc, False, WHITE)
-            box = tip.get_rect(midbottom=(r.centerx, r.y - 8)).inflate(24, 14)
-            box.clamp_ip(canvas.get_rect())
-            gui.draw_gothic_panel(canvas, box, GOLD, fill=(14, 10, 20), notch=4,
-                                  ornaments=False, alpha=250)
-            canvas.blit(tip, tip.get_rect(center=box.center))
+    draw_tooltips(g, mouse)
 
 
+# ----------------------------------------------------------------------------
+# Shop and end screens
+# ----------------------------------------------------------------------------
 def shop_rects():
-    return [pygame.Rect(120 + i * 300, 200, 260, 270) for i in range(3)]
+    return [pygame.Rect(120 + i * 300, 190, 260, 290) for i in range(3)]
 
 
 def draw_shop(g, mouse):
+    g.tips = []
+    run = g.run
     draw_background(g.boss["bg"], g.time)
-    draw_text("THE CONFESSIONAL", F_BIG, GOLD, WIDTH // 2, 60, center=True)
-    draw_text(g.shop_msg, F_SMALL, WHITE, WIDTH // 2, 110, center=True)
-    draw_text("COINS: %d" % g.coins, F_MED, GOLD, WIDTH // 2, 150, center=True)
+    draw_text("THE CONFESSIONAL", F_BIG, GOLD, WIDTH // 2, 56, center=True)
+    draw_text(g.shop_msg, F_SMALL, WHITE, WIDTH // 2, 104, center=True)
+    draw_text("COINS: %d" % run.coins, F_MED, GOLD, WIDTH // 2, 140, center=True)
 
-    for i, (r, (key, sold)) in enumerate(zip(shop_rects(), g.offers)):
-        it = ITEMS[key]
-        hot = r.collidepoint(mouse) and not sold
-        gui.draw_gothic_panel(canvas, r, (70, 65, 78) if sold else (GOLD if hot else ACCENT),
-                              fill=PANEL_LIGHT if hot else FRAME_FILL, notch=12,
+    for i, (r, offer) in enumerate(zip(shop_rects(), g.shop.offers)):
+        info = offer.info
+        affordable = run.coins >= offer.price
+        hot = r.collidepoint(mouse) and not offer.sold
+        accent = (70, 65, 78) if offer.sold else (GOLD if hot else ACCENT)
+        gui.draw_gothic_panel(canvas, r, accent, fill=PANEL_LIGHT if hot else FRAME_FILL, notch=12,
                               glow=0.6 if hot else 0.0)
-        icon = item_icon(key, 96)
-        if sold:
+        icon = item_icon(offer.key, 96)
+        if offer.sold:
             icon = icon.copy()
             icon.set_alpha(70)
-        canvas.blit(icon, icon.get_rect(center=(r.centerx, r.y + 70)))
-        draw_text("%d  %s" % (i + 1, it["name"]), F_SMALL, WHITE, r.centerx, r.y + 140, center=True)
-        for j, line in enumerate(wrap(it["desc"], F_SMALL, 230)):
-            draw_text(line, F_SMALL, GRAY, r.centerx, r.y + 175 + j * 20, center=True)
-        label = "SOLD" if sold else "%d COINS" % it["price"]
-        draw_text(label, F_MED, GRAY if sold else GOLD, r.centerx, r.y + 240, center=True)
+        canvas.blit(icon, icon.get_rect(center=(r.centerx, r.y + 72)))
+        tag = "HEALING" if offer.kind == "healing" else info["rarity"].upper()
+        draw_text(tag, F_SMALL, (150, 215, 160) if offer.kind == "healing" else
+                  (GOLD if info.get("rarity") == "rare" else GRAY), r.centerx, r.y + 134, center=True)
+        draw_text("%d  %s" % (i + 1, info["name"]), F_SMALL, WHITE, r.centerx, r.y + 158, center=True)
+        for j, line in enumerate(wrap(info["desc"], F_SMALL, 230)):
+            draw_text(line, F_SMALL, GRAY, r.centerx, r.y + 190 + j * 20, center=True)
+        if offer.sold:
+            draw_text("SOLD", F_MED, GRAY, r.centerx, r.y + 256, center=True)
+        else:
+            draw_text("%d COINS" % offer.price, F_MED, GOLD if affordable else RED, r.centerx, r.y + 256, center=True)
 
-    draw_text("ITEMS: %d / %d   HP: %d / %d" % (len(g.items), MAX_ITEMS, g.hp, g.max_hp),
-              F_SMALL, GRAY, WIDTH // 2, 500, center=True)
-    nxt = BOSSES[g.boss_i + 1]
-    draw_text("NEXT: %s" % nxt["name"], F_MED, nxt["color"], WIDTH // 2, 532, center=True)
+    owned = ", ".join(item_info(k)["name"] for k in run.consumables) or "NOTHING"
+    draw_text("ITEMS %d / %d: %s" % (len(run.consumables), MAX_ITEMS, owned), F_SMALL, GRAY,
+              WIDTH // 2, 494, center=True)
+    draw_text("HP %d / %d" % (run.hp, run.max_hp), F_SMALL, GRAY, WIDTH // 2, 514, center=True)
+    nxt = gdata.bosses()[run.boss_index]
+    draw_text("NEXT: %s - %s" % (nxt["name"], nxt["title"]), F_MED, boss_color(nxt), WIDTH // 2, 538, center=True)
     draw_button(CONTINUE_BTN, "CONTINUE", True, mouse)
 
 
 def draw_end(g, mouse, won):
+    run = g.run
     draw_background(g.boss["bg"], g.time)
+    gui.draw_vignette(canvas, 0.9)
     if won:
-        draw_text("THE HOUSE FALLS", F_TITLE, GOLD, WIDTH // 2, 220, center=True)
-        draw_text("ALL SEVEN SINS ARE BROKEN", F_MED, WHITE, WIDTH // 2, 290, center=True)
-        draw_text("COINS LEFT: %d   HP LEFT: %d" % (g.coins, g.hp), F_SMALL, GRAY,
-                  WIDTH // 2, 340, center=True)
+        draw_text("THE HOUSE FALLS", F_TITLE, GOLD, WIDTH // 2, 120, center=True)
+        draw_text("ALL SEVEN SINS ARE BROKEN", F_MED, WHITE, WIDTH // 2, 186, center=True)
     else:
-        draw_text("YOU FELL", F_TITLE, RED, WIDTH // 2, 220, center=True)
-        draw_text("TO %s  (SIN %d OF 7)" % (g.boss["name"], g.boss_i + 1), F_MED, WHITE,
-                  WIDTH // 2, 290, center=True)
+        draw_text("YOU FELL", F_TITLE, RED, WIDTH // 2, 120, center=True)
+        draw_text("TO %s  (SIN %d OF 7)" % (g.boss["name"], run.boss_index + 1), F_MED, WHITE,
+                  WIDTH // 2, 186, center=True)
     icon = boss_icon(g.boss, 128)
-    canvas.blit(icon, icon.get_rect(center=(WIDTH // 2, 434)))
-    draw_text("PRESS R TO PLAY AGAIN", F_MED, WHITE, WIDTH // 2, 580, center=True)
-    draw_text("ENTER  -  MAIN MENU", F_SMALL, GRAY, WIDTH // 2, 622, center=True)
+    canvas.blit(icon, icon.get_rect(center=(WIDTH // 2, 290)))
+    s = g.summary or run.stats
+    gui.draw_divider(canvas, WIDTH // 2 - 220, WIDTH // 2 + 220, 372, ACCENT)
+    rows = [("BOSSES BEATEN", "%d / 7" % s["bosses_beaten"]), ("DAMAGE DEALT", str(s["damage_dealt"])),
+            ("TURNS PLAYED", str(s["turns"])), ("COINS EARNED", str(s["coins_earned"])),
+            ("COINS SPENT", str(s["coins_spent"]))]
+    for i, (k, v) in enumerate(rows):
+        draw_text(k, F_SMALL, GRAY, WIDTH // 2 - 180, 392 + i * 24)
+        draw_text(v, F_SMALL, WHITE, WIDTH // 2 + 180, 392 + i * 24, right=True)
+    draw_text("PRESS R FOR A NEW RUN", F_MED, WHITE, WIDTH // 2, 556, center=True)
+    draw_text("EVERY RUN STARTS FROM ZERO   -   ENTER: MAIN MENU", F_SMALL, GRAY, WIDTH // 2, 596, center=True)
 
 
 # ----------------------------------------------------------------------------
 # Screen flow
 # ----------------------------------------------------------------------------
 def go_play(g):
-    """Menu -> new game, with a fade and a music crossfade."""
+    """Menu -> a brand-new run, with a fade and a music crossfade."""
     AUDIO.play_music("game")
 
     def begin():
-        g.reset()
+        g.new_run()
         g.state = "battle"
     g.start_fade(begin, out=0.35, inn=0.6)
 
 
 def go_menu(g):
-    """Any screen -> main menu."""
+    """Any screen -> main menu (leaving a run abandons it)."""
     AUDIO.play_music("menu")
 
     def show():
@@ -1299,21 +1360,21 @@ def go_exit(g):
 
 
 # ----------------------------------------------------------------------------
-# Main loop
+# Input
 # ----------------------------------------------------------------------------
 def handle_click(g, pos):
     if g.state == "battle":
         if PLAY_BTN.collidepoint(pos):
-            g.play()
+            g.play_selected()
             return
         if DISCARD_BTN.collidepoint(pos):
             g.discard_selected()
             return
-        for i in range(len(g.items)):
+        for i in range(len(g.run.consumables)):
             if pygame.Rect(560 + i * 160, 612, 148, 36).collidepoint(pos):
                 g.use_item(i)
                 return
-        for c in reversed(g.hand):
+        for c in reversed(g.battle.hand):
             if card_hit_rect(c).collidepoint(pos):
                 g.toggle(c)
                 return
@@ -1332,7 +1393,7 @@ def handle_key(g, key):
         return
     if g.state == "battle":
         if key in (pygame.K_RETURN, pygame.K_SPACE):
-            g.play()
+            g.play_selected()
         elif key == pygame.K_d:
             g.discard_selected()
         elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
@@ -1345,7 +1406,7 @@ def handle_key(g, key):
     elif g.state in ("gameover", "victory"):
         if key == pygame.K_r:
             AUDIO.play("confirm")
-            g.reset()
+            g.new_run()
             g.state = "battle"
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
             AUDIO.play("confirm")
@@ -1378,6 +1439,7 @@ def render(g, mouse):
         draw_battle(g, mouse)
     elif g.state == "shop":
         draw_shop(g, mouse)
+        draw_tooltips(g, mouse)
     elif g.state == "gameover":
         draw_end(g, mouse, False)
     elif g.state == "victory":

@@ -1,0 +1,48 @@
+{
+  "start_hp": 45,
+  "start_coins": 3,
+  "hand_size": 5,
+  "max_play": 5,
+  "discards_per_battle": 2,
+  "consumable_slots": 3,
+  "post_boss_heal": 12,
+  "boss_rewards": [2, 2, 3, 3, 3, 4, 0],
+
+  "tier_scale_step": 0.25,
+  "weakness_mult": 0.75,
+  "vulnerable_mult": 1.5,
+  "curse_mult": 0.8,
+  "tempting_mult": 1.4,
+  "envy_resist_per_stack": 0.2,
+  "envy_resist_max": 3,
+
+  "combos": {
+    "high_card":      {"name": "HIGH CARD",  "tier": 1, "mult": 1.0},
+    "pair":           {"name": "PAIR",       "tier": 2, "mult": 1.8},
+    "two_pair":       {"name": "TWO PAIR",   "tier": 3, "mult": 1.6},
+    "trips":          {"name": "THREE KIND", "tier": 4, "mult": 1.9, "crit": 0.25},
+    "straight":       {"name": "STRAIGHT",   "tier": 5, "mult": 1.1, "pierce": true},
+    "flush":          {"name": "FLUSH",      "tier": 6, "mult": 1.0, "heal": 3},
+    "full_house":     {"name": "FULL HOUSE", "tier": 7, "mult": 1.3, "shield": 6},
+    "four_kind":      {"name": "FOUR KIND",  "tier": 8, "mult": 2.2},
+    "straight_flush": {"name": "STR FLUSH",  "tier": 9, "mult": 1.8, "heal": 4, "shield": 6,
+                       "pierce": true, "vulnerable": 2}
+  },
+
+  "suits": {
+    "hearts_heal": 1.0,
+    "spades_crit": 0.06,
+    "clubs_shield": 2.0,
+    "diamond_min_cards": 2,
+    "diamond_coin_cap": 2
+  },
+
+  "statuses": {
+    "poison":     {"name": "POISON",     "letter": "P", "color": [120, 200, 90],  "desc": "LOSE HP EACH TURN. IGNORES SHIELD."},
+    "burn":       {"name": "BURN",       "letter": "B", "color": [240, 140, 50],  "desc": "TAKE DAMAGE EACH TURN. SHIELD BLOCKS IT."},
+    "weakness":   {"name": "WEAKNESS",   "letter": "W", "color": [160, 160, 180], "desc": "DEAL 25% LESS DAMAGE."},
+    "vulnerable": {"name": "VULNERABLE", "letter": "V", "color": [230, 90, 130],  "desc": "TAKE 50% MORE DAMAGE."},
+    "bleed":      {"name": "BLEED",      "letter": "L", "color": [200, 40, 60],   "desc": "LOSE HP AFTER EVERY ACTION. HEARTS STOP IT."},
+    "curse":      {"name": "CURSE",      "letter": "C", "color": [150, 90, 200],  "desc": "YOUR COMBOS DEAL 20% LESS."}
+  }
+}

@@ -1,0 +1,501 @@
+[
+ {
+  "key": "gluttony",
+  "name": "GLUTTONY",
+  "title": "THE HUNGER",
+  "sym": "pig",
+  "color": [
+   215,
+   130,
+   60
+  ],
+  "bg": 0,
+  "max_hp": 75,
+  "base_attack": 4.5,
+  "ability": "FEAST: DRAINS YOUR HP TO HEAL ITSELF",
+  "counter": "INTERRUPT FEED: DEAL 16+ DAMAGE",
+  "intents": {
+   "bite": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "BITE"
+   },
+   "feed": {
+    "type": "attack",
+    "mult": 1.3,
+    "label": "FEED",
+    "drain": true,
+    "counter": {
+     "kind": "damage",
+     "value": 16
+    }
+   },
+   "gorge": {
+    "type": "charge",
+    "label": "GORGING"
+   },
+   "maul": {
+    "type": "heavy",
+    "mult": 2.0,
+    "label": "MAUL",
+    "drain": true,
+    "counter": {
+     "kind": "damage",
+     "value": 20
+    }
+   }
+  },
+  "phases": [
+   {
+    "name": "HUNGRY",
+    "threshold": 1.0,
+    "pattern": [
+     "bite",
+     "feed",
+     "bite",
+     "bite"
+    ]
+   },
+   {
+    "name": "STARVING",
+    "threshold": 0.5,
+    "damage_mult": 1.3,
+    "pattern": [
+     "feed",
+     "bite",
+     "gorge",
+     "maul"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "sloth",
+  "name": "SLOTH",
+  "title": "THE SLEEPER",
+  "sym": "snail",
+  "color": [
+   130,
+   150,
+   210
+  ],
+  "bg": 2,
+  "max_hp": 90,
+  "base_attack": 5.0,
+  "ability": "SLUMBER: REST, GUARD, THEN A HEAVY SLAM",
+  "counter": "HIT IT WHILE IT RESTS: +50% DAMAGE",
+  "intents": {
+   "rest": {
+    "type": "recover",
+    "heal": 6,
+    "cleanse": true,
+    "label": "REST",
+    "self_status": {
+     "name": "vulnerable",
+     "turns": 1
+    }
+   },
+   "guard": {
+    "type": "defend",
+    "armor": 10,
+    "label": "GUARD"
+   },
+   "swat": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "SWAT"
+   },
+   "stir": {
+    "type": "charge",
+    "label": "STIRRING"
+   },
+   "slam": {
+    "type": "heavy",
+    "mult": 2.4,
+    "label": "SLAM"
+   }
+  },
+  "phases": [
+   {
+    "name": "ASLEEP",
+    "threshold": 1.0,
+    "pattern": [
+     "rest",
+     "guard",
+     "stir",
+     "slam"
+    ]
+   },
+   {
+    "name": "AWAKENING",
+    "threshold": 0.5,
+    "damage_mult": 1.2,
+    "pattern": [
+     "swat",
+     "guard",
+     "stir",
+     "slam"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "greed",
+  "name": "GREED",
+  "title": "THE COLLECTOR",
+  "sym": "frog",
+  "color": [
+   226,
+   178,
+   84
+  ],
+  "bg": 3,
+  "max_hp": 95,
+  "base_attack": 5.5,
+  "ability": "HOARD: STEALS COINS AND LOCKS YOUR CARDS",
+  "counter": "SHIELD BLOCKS THE THEFT. LOCKED CARDS CAN BE DISCARDED",
+  "intents": {
+   "grab": {
+    "type": "attack",
+    "mult": 0.8,
+    "label": "GRAB",
+    "steal": 1
+   },
+   "lock": {
+    "type": "disrupt",
+    "effect": "lock",
+    "label": "LOCK"
+   },
+   "hoard": {
+    "type": "defend",
+    "armor": 8,
+    "label": "HOARD"
+   },
+   "strike": {
+    "type": "attack",
+    "mult": 1.2,
+    "label": "STRIKE"
+   }
+  },
+  "phases": [
+   {
+    "name": "COLLECTING",
+    "threshold": 1.0,
+    "lock": 2,
+    "pattern": [
+     "grab",
+     "lock",
+     "strike",
+     "hoard"
+    ]
+   },
+   {
+    "name": "COVETOUS",
+    "threshold": 0.5,
+    "lock": 3,
+    "armor_bonus": 4,
+    "damage_mult": 1.1,
+    "pattern": [
+     "grab",
+     "lock",
+     "hoard",
+     "grab"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "lust",
+  "name": "LUST",
+  "title": "THE TEMPTATION",
+  "sym": "goat",
+  "color": [
+   225,
+   75,
+   130
+  ],
+  "bg": 1,
+  "max_hp": 95,
+  "base_attack": 5.8,
+  "ability": "TEMPT: A CARD DEALS +40% BUT CAUSES BLEED",
+  "counter": "HEARTS STOP BLEED. YOU CAN IGNORE THE TEMPTATION",
+  "intents": {
+   "caress": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "CARESS"
+   },
+   "lure": {
+    "type": "special",
+    "mult": 0.6,
+    "label": "LURE",
+    "status": {
+     "name": "weakness",
+     "stacks": 1,
+     "turns": 2
+    }
+   },
+   "tempt": {
+    "type": "disrupt",
+    "effect": "tempt",
+    "label": "TEMPT"
+   },
+   "swoon": {
+    "type": "charge",
+    "label": "SWOONING"
+   },
+   "embrace": {
+    "type": "heavy",
+    "mult": 1.9,
+    "label": "EMBRACE"
+   }
+  },
+  "phases": [
+   {
+    "name": "ALLURING",
+    "threshold": 1.0,
+    "tempt": 1,
+    "pattern": [
+     "caress",
+     "tempt",
+     "lure",
+     "caress"
+    ]
+   },
+   {
+    "name": "OBSESSED",
+    "threshold": 0.5,
+    "tempt": 2,
+    "forced": true,
+    "damage_mult": 1.1,
+    "pattern": [
+     "tempt",
+     "lure",
+     "swoon",
+     "embrace"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "envy",
+  "name": "ENVY",
+  "title": "THE MIMIC",
+  "sym": "snake",
+  "color": [
+   95,
+   190,
+   120
+  ],
+  "bg": 2,
+  "max_hp": 95,
+  "base_attack": 6.1,
+  "ability": "COVET: COPIES YOUR SHIELD AND HEALING, ADAPTS TO REPEATS",
+  "counter": "VARY YOUR COMBOS TO BREAK ITS ADAPTATION",
+  "intents": {
+   "claw": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "CLAW"
+   },
+   "lash": {
+    "type": "special",
+    "mult": 0.8,
+    "label": "LASH",
+    "status": {
+     "name": "bleed",
+     "stacks": 2,
+     "turns": 2
+    }
+   },
+   "covet": {
+    "type": "defend",
+    "armor": 6,
+    "label": "COVET"
+   },
+   "coil": {
+    "type": "charge",
+    "label": "COILING"
+   },
+   "rend": {
+    "type": "heavy",
+    "mult": 2.0,
+    "label": "REND"
+   }
+  },
+  "phases": [
+   {
+    "name": "ENVIOUS",
+    "threshold": 1.0,
+    "pattern": [
+     "claw",
+     "lash",
+     "covet",
+     "claw"
+    ]
+   },
+   {
+    "name": "GREEN-EYED",
+    "threshold": 0.5,
+    "copy_hit": 0.2,
+    "damage_mult": 1.1,
+    "pattern": [
+     "lash",
+     "covet",
+     "coil",
+     "rend"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "wrath",
+  "name": "WRATH",
+  "title": "THE FURY",
+  "sym": "wolf",
+  "color": [
+   220,
+   65,
+   65
+  ],
+  "bg": 3,
+  "max_hp": 100,
+  "base_attack": 6.4,
+  "ability": "RAGE: BUILDS RAGE EVERY TURN, THEN STRIKES",
+  "counter": "BREAK THE STRIKE: DEAL 26+ DAMAGE. RESETS RAGE",
+  "intents": {
+   "slash": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "SLASH"
+   },
+   "rampage": {
+    "type": "attack",
+    "mult": 1.25,
+    "label": "RAMPAGE"
+   },
+   "seethe": {
+    "type": "charge",
+    "label": "SEETHING"
+   },
+   "fury": {
+    "type": "heavy",
+    "mult": 2.1,
+    "label": "FURY STRIKE",
+    "counter": {
+     "kind": "damage",
+     "value": 26
+    }
+   }
+  },
+  "phases": [
+   {
+    "name": "ANGRY",
+    "threshold": 1.0,
+    "rage_step": 1,
+    "pattern": [
+     "slash",
+     "rampage",
+     "seethe",
+     "fury"
+    ]
+   },
+   {
+    "name": "BERSERK",
+    "threshold": 0.5,
+    "rage_step": 2,
+    "damage_mult": 1.1,
+    "pattern": [
+     "rampage",
+     "seethe",
+     "fury",
+     "rampage"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "pride",
+  "name": "PRIDE",
+  "title": "THE PERFECT ONE",
+  "sym": "lion",
+  "color": [
+   190,
+   200,
+   255
+  ],
+  "bg": 1,
+  "max_hp": 115,
+  "base_attack": 6.8,
+  "ability": "HUBRIS: PUNISHES REPEATED COMBOS, GROWS IN PHASES",
+  "counter": "NEVER PLAY THE SAME COMBO TWICE IN A ROW",
+  "intents": {
+   "strike": {
+    "type": "attack",
+    "mult": 1.0,
+    "label": "STRIKE"
+   },
+   "guard": {
+    "type": "defend",
+    "armor": 8,
+    "label": "GUARD"
+   },
+   "decree": {
+    "type": "special",
+    "mult": 0.8,
+    "label": "DECREE",
+    "status": {
+     "name": "weakness",
+     "stacks": 1,
+     "turns": 2
+    }
+   },
+   "gather": {
+    "type": "charge",
+    "label": "GATHERING"
+   },
+   "smite": {
+    "type": "heavy",
+    "mult": 2.0,
+    "label": "SMITE"
+   }
+  },
+  "phases": [
+   {
+    "name": "PERFECT",
+    "threshold": 1.0,
+    "pattern": [
+     "strike",
+     "guard",
+     "gather",
+     "smite"
+    ]
+   },
+   {
+    "name": "JUDGEMENT",
+    "threshold": 0.66,
+    "punish_repeat": true,
+    "damage_mult": 1.1,
+    "pattern": [
+     "strike",
+     "decree",
+     "gather",
+     "smite"
+    ]
+   },
+   {
+    "name": "ASCENDANT",
+    "threshold": 0.33,
+    "punish_repeat": true,
+    "damage_mult": 1.3,
+    "halve_high_card": true,
+    "pattern": [
+     "decree",
+     "gather",
+     "smite",
+     "strike"
+    ]
+   }
+  ]
+ }
+]
